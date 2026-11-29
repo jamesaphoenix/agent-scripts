@@ -327,6 +327,7 @@ def validate_manifest(manifest: Mapping[str, Any]) -> None:
         "sendPageView",
     }
     managed_allowed_fields = managed_required_fields | {
+        "ga4PageLocationBinding",
         "eventParameterAllowlists",
         "exactEventTriggers",
         "googleAds",
@@ -335,6 +336,16 @@ def validate_manifest(manifest: Mapping[str, Any]) -> None:
     }
     _require_fields(managed, managed_required_fields, "managed")
     _reject_unknown_fields(managed, managed_allowed_fields, "managed")
+    if "ga4PageLocationBinding" in managed:
+        binding = managed["ga4PageLocationBinding"]
+        location = "managed.ga4PageLocationBinding"
+        if not isinstance(binding, Mapping):
+            raise GtmCtlError(f"{location} must be an object")
+        _reject_unknown_fields(binding, {"variableName", "tagNames"}, location)
+        variable_name = _require_string(binding, "variableName", location)
+        if "{" in variable_name or "}" in variable_name:
+            raise GtmCtlError(f"{location}.variableName must be a plain workspace variable name")
+        _require_unique_strings(binding, "tagNames", location)
     for key in (
         "resourcePrefix",
         "managedNote",
@@ -1742,6 +1753,49 @@ def _action_for(existing: Mapping[str, Any] | None, desired: Mapping[str, Any]) 
     return "noop" if _desired_resource_equal(existing, desired) else "update"
 
 
+def _page_location_tag_body(existing: Mapping[str, Any], variable_name: str) -> dict[str, Any]:
+    """Change only the value of one existing GA setting, retaining the workspace tag body."""
+    tag = _mutable_resource(existing)
+    table_key = {"googtag": "configSettingsTable", "gaawe": "eventSettingsTable"}.get(tag.get("type"))
+    if table_key is None:
+        raise GtmCtlError(f"{tag['name']!r} must be a Google tag or GA4 event tag")
+    tables = [p for p in tag.get("parameter", []) if p.get("key") == table_key]
+    if len(tables) != 1 or tables[0].get("type") != "list":
+        raise GtmCtlError(f"{tag['name']!r} must have one {table_key} list")
+    rows = [
+        row["map"] for row in tables[0].get("list", [])
+        if any(p.get("key") == "parameter" and p.get("value") == "page_location"
+               for p in row.get("map", []))
+    ]
+    if len(rows) != 1:
+        raise GtmCtlError(f"{tag['name']!r} must have one page_location row in {table_key}")
+    values = [p for p in rows[0] if p.get("key") == "parameterValue"]
+    if len(values) != 1 or values[0].get("type") != "template":
+        raise GtmCtlError(f"{tag['name']!r} must have one template value for page_location")
+    values[0]["value"] = "{{" + variable_name + "}}"
+    return tag
+
+
+def _protect_ga4_event_tags(managed: Mapping[str, Any], existing: Sequence[Mapping[str, Any]]) -> None:
+    """A full reconcile cannot express a canonical page_view rename or ecommerce exclusions."""
+    prefix = managed["resourcePrefix"]
+    names = {_scoped_event_tag_name(prefix, item["name"])
+             for item in managed.get("eventParameterAllowlists", [])}
+    if not names:
+        names.add(f"{prefix} - GA4 event - Allowed marketing event")
+    for tag in existing:
+        if tag.get("name") not in names or tag.get("type") != "gaawe":
+            continue
+        renamed = any(p.get("key") == "eventName" and p.get("value") == "page_view"
+                      for p in tag.get("parameter", []))
+        if renamed or tag.get("blockingTriggerId"):
+            raise GtmCtlError(
+                f"Full reconciliation would overwrite a page_view mapping or blocking trigger "
+                f"on {tag['name']!r}. Review the existing tag and use a scoped binding "
+                "for GA4 page location changes."
+            )
+
+
 class GtmControlPlane:
     def __init__(self, manifest: Mapping[str, Any], client: GtmClient) -> None:
         self.manifest = dict(manifest)
@@ -1800,12 +1854,49 @@ class GtmControlPlane:
             for kind in RESOURCE_KEYS
         }
 
+    def _reconcile_page_location(
+        self, workspace: Mapping[str, Any], *, write: bool
+    ) -> dict[str, Any]:
+        workspace_path = _require_resource_path(workspace)
+        binding = self.manifest["managed"]["ga4PageLocationBinding"]
+        variables = self.client.list_resources(workspace_path, "variables")
+        _unique_by_name(variables, binding["variableName"], "workspace variable")
+        tags = self.client.list_resources(workspace_path, "tags")
+        updates = []
+        actions = []
+        for name in binding["tagNames"]:
+            existing = _unique_by_name(tags, name, "tag")
+            desired = _page_location_tag_body(existing, binding["variableName"])
+            action = _action_for(existing, desired)
+            actions.append({"name": name, "action": action})
+            if action == "update":
+                if not existing.get("fingerprint"):
+                    raise GtmCtlError(f"Missing GTM fingerprint on tag {name!r}")
+                updates.append((existing, desired))
+
+        # All declared prerequisites are checked before the first write. A race
+        # is rejected by the fingerprint of the same body used to build the update.
+        if write:
+            for existing, desired in updates:
+                self.client.update_resource(existing, desired)
+        return {
+            "workspace": {"name": workspace.get("name"), "path": workspace_path},
+            "scope": "ga4PageLocationBinding",
+            "managed": {"variables": [], "triggers": [], "tags": actions},
+            "superseded": [],
+            "builtInVariablesCreated": [],
+            "publishAttempted": False,
+        }
+
     def _plan_in_workspace(
         self,
         workspace: Mapping[str, Any],
     ) -> dict[str, Any]:
+        if "ga4PageLocationBinding" in self.manifest["managed"]:
+            return self._reconcile_page_location(workspace, write=False)
         workspace_path = _require_resource_path(workspace)
         current = self._workspace_resources(workspace_path)
+        _protect_ga4_event_tags(self.manifest["managed"], current["tags"])
         desired = desired_resources(self.manifest)
         variable_index = _index_by_name(current["variables"], "variable")
         trigger_index = _index_by_name(current["triggers"], "trigger")
@@ -1883,6 +1974,8 @@ class GtmControlPlane:
         desired_items: Sequence[Mapping[str, Any]],
     ) -> tuple[list[dict[str, Any]], list[dict[str, str]]]:
         existing_items = self.client.list_resources(workspace_path, kind)
+        if kind == "tags":
+            _protect_ga4_event_tags(self.manifest["managed"], existing_items)
         existing_index = _index_by_name(existing_items, kind[:-1])
         final: list[dict[str, Any]] = []
         actions: list[dict[str, str]] = []
@@ -1947,7 +2040,10 @@ class GtmControlPlane:
             )
 
     def _reconcile_workspace(self, workspace: Mapping[str, Any]) -> dict[str, Any]:
+        if "ga4PageLocationBinding" in self.manifest["managed"]:
+            return self._reconcile_page_location(workspace, write=True)
         workspace_path = _require_resource_path(workspace)
+        _protect_ga4_event_tags(self.manifest["managed"], self.client.list_resources(workspace_path, "tags"))
         built_ins = self.client.ensure_built_in_variables(
             workspace_path,
             self.manifest["managed"].get("ensureBuiltInVariables", []),
@@ -2050,6 +2146,8 @@ class GtmControlPlane:
             "liveVersion": self._live_version_summary(target),
             "publishAttempted": False,
         }
+        if "scope" in plan:
+            result["scope"] = plan["scope"]
         if not valid:
             raise GtmCtlError(json.dumps(result, sort_keys=True))
         return result

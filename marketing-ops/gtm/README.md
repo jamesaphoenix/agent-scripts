@@ -52,6 +52,38 @@ location that does not contain query parameters, fragments, click IDs, or other 
 setting to the corresponding managed data layer variable. The tag does not rely on the browser's
 raw page URL for this setting.
 
+### Bind an existing GA4 landing location
+
+A container with existing hostname, consent and checkout rules can give this tool ownership
+of just the GA4 landing-location settings. Set the following optional object under `managed`.
+
+```json
+"ga4PageLocationBinding": {
+  "variableName": "Example - GA4 paid landing location",
+  "tagNames": ["Example - Google tag - Public marketing", "Example - GA4 event - page-view"]
+}
+```
+
+Supply exact workspace names. The project that provisions the variable owns its consent-aware
+value and tests any allowed campaign identifiers. The container must already contain the variable
+and the named Google or GA4 event tags. Each tag must have one existing `page_location` setting. The binding preserves the
+workspace consent settings, including `notSet` when the application handles consent. For a newly introduced variable, provision it in the
+project's dedicated review workspace, then use `resume` there.
+
+With this option, `plan`, `apply`, `resume` and `validate` report
+`scope: ga4PageLocationBinding`. They reconcile only the reference in each named tag's existing
+setting. All other settings and resources, including event names, workspace-local trigger IDs,
+debug settings, routing and consent rules, retain their existing workspace values. Built-in
+variable creation and superseded-resource actions run only in full reconciliation mode. Validation
+checks these references, conflicts and compilation. Verify the variable implementation and
+application behaviour in the owning project's release checks.
+
+Full reconciliation stops when a generated GA4 event tag would replace an existing canonical
+`page_view` mapping or remove event exclusions. Review the published configuration before
+choosing which settings the manifest should own.
+
+### Full resource reconciliation
+
 Resource names are derived from `managed.resourcePrefix`. Existing resources are matched only by
 exact name. No unrelated tag, trigger, or variable is removed or paused. Superseded resources must
 be listed explicitly in `superseded.pauseTags`, `deleteTags`, `deleteTriggers`, or

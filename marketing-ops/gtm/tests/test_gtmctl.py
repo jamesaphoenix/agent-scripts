@@ -1879,6 +1879,126 @@ class ManifestTests(unittest.TestCase):
             self.assertIn("doctor", help_result.stdout)
 
 
+class PageLocationBindingTests(unittest.TestCase):
+    variable_name = "APP - GA4 paid landing location"
+
+    def install_baseline(self, mock: RunningMockServer) -> dict[str, Any]:
+        value = manifest()
+        tags = [
+            ("APP - Google tag - Public marketing", "googtag", "configSettingsTable"),
+            ("APP - GA4 event - page-view", "gaawe", "eventSettingsTable"),
+            ("Store ecommerce", "gaawe", "eventSettingsTable"),
+        ]
+        value["managed"]["ga4PageLocationBinding"] = {
+            "variableName": self.variable_name, "tagNames": [name for name, _, _ in tags],
+        }
+        workspace = mock.state.workspaces["3"]
+        workspace["variables"].append({
+            "name": self.variable_name, "variableId": "44", "type": "cvt_example",
+        })
+        workspace["triggers"].append({
+            "name": "Production hostname and debug exemptions", "triggerId": "83",
+            "filter": [{"type": "equals", "parameter": [{"key": "arg0", "value": "{{hostname}}"}]}],
+        })
+        for index, (name, kind, table) in enumerate(tags):
+            setting = gtmctl._template_parameter
+            previous = "https://example.org{{Page Path}}" if index == 2 else "{{APP - DLV - page_location}}"
+            workspace["tags"].append({
+                "tagId": str(156 + index), "name": name, "type": kind, "fingerprint": f"f-{index}",
+                "firingTriggerId": ["83"], "blockingTriggerId": ["172"],
+                "consentSettings": gtmctl._consent_settings(["analytics_storage"]),
+                "parameter": [
+                    setting("eventName", "page_view" if index == 1 else "{{Event}}"),
+                    {"type": "list", "key": table, "list": [
+                        {"type": "map", "map": [setting("parameter", "page_location"),
+                                               setting("parameterValue", previous)]},
+                        {"type": "map", "map": [setting("parameter", "debug_mode"),
+                                               setting("parameterValue", "{{QA debug flag}}")]},
+                    ]},
+                ],
+            })
+        return value
+
+    def test_scoped_mode_preserves_unowned_configuration_and_is_idempotent(self) -> None:
+        with RunningMockServer() as mock:
+            value = self.install_baseline(mock)
+            gtmctl.validate_manifest(value)
+            control = gtmctl.GtmControlPlane(value, mock.client())
+            plan = control.plan()
+            self.assertEqual(plan["scope"], "ga4PageLocationBinding")
+            self.assertEqual(plan["superseded"], [])
+            self.assertEqual([t["action"] for t in plan["managed"]["tags"]], ["update"] * 3)
+            control.apply("review")
+            default = mock.state.workspaces["3"]
+            review = mock.state.workspaces["9"]
+            for kind in ("variables", "triggers", "tags"):
+                for original, actual in zip(default[kind], review[kind], strict=True):
+                    expected = gtmctl._mutable_resource(original)
+                    if original["name"] in value["managed"]["ga4PageLocationBinding"]["tagNames"]:
+                        expected["parameter"][1]["list"][0]["map"][1]["value"] = "{{" + self.variable_name + "}}"
+                    self.assertEqual(gtmctl._mutable_resource(actual), expected)
+            self.assertEqual(review["builtInVariable"], [])
+            writes = [request for request in mock.state.requests if request["method"] == "PUT"]
+            self.assertEqual(len(writes), 3)
+            for request in writes:
+                self.assertTrue(request["query"].get("fingerprint"))
+            control.resume("review")
+            self.assertEqual(len([r for r in mock.state.requests if r["method"] == "PUT"]), 3)
+            result = control.validate("review")
+            self.assertTrue(result["valid"])
+            self.assertEqual(result["scope"], "ga4PageLocationBinding")
+
+    def test_invalid_later_tag_or_missing_variable_causes_no_resource_writes(self) -> None:
+        with RunningMockServer() as mock:
+            value = self.install_baseline(mock)
+            control = gtmctl.GtmControlPlane(value, mock.client())
+            workspace = mock.state.workspaces["3"]
+            variables = workspace["variables"]
+            workspace["variables"] = []
+            with self.assertRaisesRegex(gtmctl.GtmCtlError, "No workspace variable"):
+                control.plan()
+            workspace["variables"] = variables
+            last = workspace["tags"][-1]
+            last["parameter"][1]["list"][0]["map"][0]["value"] = "unrelated"
+            with self.assertRaisesRegex(gtmctl.GtmCtlError, "one page_location row"):
+                control.apply("review")
+            self.assertFalse(any(r["method"] in {"PUT", "DELETE"} for r in mock.state.requests))
+            last = mock.state.workspaces["9"]["tags"][-1]
+            last["consentSettings"] = {}
+            with self.assertRaisesRegex(gtmctl.GtmCtlError, "analytics_storage"):
+                control.resume("review")
+            self.assertFalse(any(r["method"] == "PUT" for r in mock.state.requests))
+
+    def test_resume_after_interrupted_scoped_update_only_writes_remaining_tags(self) -> None:
+        with RunningMockServer() as mock:
+            value = self.install_baseline(mock)
+            control = gtmctl.GtmControlPlane(value, mock.client())
+            second = "/tagmanager/v2/accounts/1/containers/2/workspaces/9/tags/157"
+            mock.state.transient_failures[("PUT", second)] = [503]
+            with self.assertRaisesRegex(gtmctl.GtmCtlError, "HTTP 503 for PUT"):
+                control.apply("review")
+            self.assertEqual([r["action"] for r in control.resume("review")["managed"]["tags"]],
+                             ["noop", "update", "update"])
+            self.assertTrue(control.validate("review")["valid"])
+
+    def test_full_reconcile_refuses_to_overwrite_protected_existing_ga4_event(self) -> None:
+        with RunningMockServer() as mock:
+            value = self.install_baseline(mock)
+            del value["managed"]["ga4PageLocationBinding"]
+            existing = mock.state.workspaces["3"]["tags"][-2]
+            existing["name"] = "APP - GA4 event - Allowed marketing event"
+            existing.pop("blockingTriggerId")
+            control = gtmctl.GtmControlPlane(value, mock.client())
+            with self.assertRaisesRegex(gtmctl.GtmCtlError, "Full reconciliation"):
+                control.plan()
+            existing["parameter"][0]["value"] = "{{Event}}"
+            existing["blockingTriggerId"] = ["183"]
+            with self.assertRaisesRegex(gtmctl.GtmCtlError, "blocking trigger"):
+                control.apply("review")
+            changes = [r for r in mock.state.requests if r["method"] != "GET" and "/workspaces/" in r["path"]]
+            self.assertEqual(changes, [])
+
+
 class ControlPlaneHttpTests(unittest.TestCase):
     def test_retries_429_and_transient_5xx_with_a_bounded_attempt_count(self) -> None:
         with RunningMockServer() as mock:

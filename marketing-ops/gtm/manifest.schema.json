@@ -89,6 +89,19 @@
         "deploymentEnvironmentField": {
           "$ref": "#/$defs/nonEmptyString"
         },
+        "ga4PageLocationBinding": {
+          "description": "Opt into exclusive reconciliation of these existing tags' page_location bindings to an existing workspace variable. Other workspace resources are outside this mode's scope.",
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["variableName", "tagNames"],
+          "properties": {
+            "variableName": { "type": "string", "pattern": "^[^{}]+$" },
+            "tagNames": {
+              "type": "array", "minItems": 1, "uniqueItems": true,
+              "items": { "$ref": "#/$defs/nonEmptyString" }
+            }
+          }
+        },
         "pageLocationField": {
           "$ref": "#/$defs/nonEmptyString"
         },

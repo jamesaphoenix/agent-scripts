@@ -147,4 +147,22 @@ class Minisforum(unittest.TestCase):
         self.assertIn('+  "cgroup_parent": "jud-observability.slice"', text)
 
 
+
+class Hosting(unittest.TestCase):
+    """The dedicated hosting box: same four routes as `minisforum`, its own address and identity."""
+
+    def test_same_pipelines_as_the_shared_box_under_its_own_identity(self):
+        hosting, shared = build('hosting'), build('minisforum')
+        self.assertEqual(json.loads(json.dumps(hosting).replace('minisforum-hosting', 'minisforum')), shared)
+        self.assertIn('minisforum-hosting', json.dumps(hosting['processors']['resource/octospark-prod']))
+        self.assertNotIn('solar', json.dumps(hosting))
+
+    def test_ingress_binds_only_the_hosting_tailscale_address_and_loopback_health(self):
+        service = compose('hosting', docker_gid=988)['services']['host-collector']
+        self.assertEqual(['100.89.165.104:%d:%d' % pair for pair in INGRESS.values()] + ['127.0.0.1:32133:13133'], service['ports'])
+        self.assertEqual(['988'], service['group_add'])
+        self.assertEqual('jud-observability.slice', service['cgroup_parent'])
+        self.assertNotIn('100.124.34.45', json.dumps(service))
+
+
 if __name__=='__main__': unittest.main()

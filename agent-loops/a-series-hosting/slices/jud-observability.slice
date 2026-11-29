@@ -1,0 +1,11 @@
+# Hosting box budget (28 GiB RAM). See ../README.md before changing.
+[Unit]
+Description=JUD shared OpenTelemetry collector
+Documentation=file:///opt/jud-ci/agent-loops/a-series-hosting/README.md
+
+[Slice]
+MemoryHigh=896M
+MemoryMax=1G
+
+CPUWeight=200
+IOWeight=100

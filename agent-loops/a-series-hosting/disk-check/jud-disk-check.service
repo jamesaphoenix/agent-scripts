@@ -1,0 +1,14 @@
+[Unit]
+Description=Disk space check (alerts by email when critical)
+OnFailure=jud-host-alert@%n.service
+
+[Service]
+Type=oneshot
+User=root
+EnvironmentFile=-/etc/jud/disk-check.env
+ExecStart=/usr/bin/python3 /opt/jud-ci/agent-loops/a-series-hosting/disk-check/disk-check.py $JUD_DISK_CHECK_ARGS
+StateDirectory=jud-disk-check
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectHome=true
+ProtectSystem=strict

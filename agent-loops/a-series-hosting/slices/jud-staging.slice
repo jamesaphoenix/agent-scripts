@@ -1,0 +1,11 @@
+# Hosting box budget (28 GiB RAM). See ../README.md before changing.
+[Unit]
+Description=JUD staging stacks (octospark-staging, trace-learn-staging, staging tunnels)
+Documentation=file:///opt/jud-ci/agent-loops/a-series-hosting/README.md
+
+[Slice]
+MemoryHigh=9G
+MemoryMax=10G
+
+CPUWeight=200
+IOWeight=200

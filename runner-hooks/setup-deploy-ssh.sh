@@ -19,12 +19,19 @@ ssh-keygen -y -f "$ssh_dir/id_ed25519" >/dev/null
 cp "$source_hosts" "$ssh_dir/known_hosts"
 chmod 600 "$ssh_dir/known_hosts"
 
+# The hosting box's deploy sshd listens on 2222: Tailscale SSH owns port 22 on its tailnet address.
+cat > "$ssh_dir/config" <<'CONFIG'
+Host jamesaphoenix-ai-series-hosting jamesaphoenix-ai-series-hosting.tail8dd339.ts.net 100.89.165.104
+  Port 2222
+CONFIG
+chmod 600 "$ssh_dir/config"
+
 for tool in ssh scp; do
   cat > "$ssh_dir/bin/$tool" <<'WRAPPER'
 #!/usr/bin/env bash
 set -euo pipefail
 tool="${0##*/}"
-exec "/usr/bin/$tool" -o BatchMode=yes -o IdentitiesOnly=yes \
+exec "/usr/bin/$tool" -F "${CI_DEPLOY_SSH_CONFIG:?}" -o BatchMode=yes -o IdentitiesOnly=yes \
   -o StrictHostKeyChecking=yes \
   -o "UserKnownHostsFile=${CI_DEPLOY_SSH_KNOWN_HOSTS:?}" \
   -i "${CI_DEPLOY_SSH_KEY:?}" "$@"
@@ -35,6 +42,7 @@ done
 {
   printf 'CI_DEPLOY_SSH_KEY=%s\n' "$ssh_dir/id_ed25519"
   printf 'CI_DEPLOY_SSH_KNOWN_HOSTS=%s\n' "$ssh_dir/known_hosts"
+  printf 'CI_DEPLOY_SSH_CONFIG=%s\n' "$ssh_dir/config"
   printf 'RSYNC_RSH=%s/bin/ssh\n' "$ssh_dir"
 } >> "$GITHUB_ENV"
 printf '%s\n' "$ssh_dir/bin" >> "$GITHUB_PATH"

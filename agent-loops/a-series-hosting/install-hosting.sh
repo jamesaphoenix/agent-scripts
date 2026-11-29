@@ -50,7 +50,8 @@ systemctl start jud-prod.slice jud-data.slice jud-staging.slice jud-observabilit
 
 # 4. State directories and the shared telemetry network.
 install -d -m 755 /srv/jud /srv/jud/maintenance /srv/jud/tunnels
-install -d -m 700 /etc/jud /srv/jud/observability
+install -d -m 700 /etc/jud
+install -d -m 711 /srv/jud/observability   # jud-deploy reads current.json through it
 [ -e /srv/jud/deploy.host.lock ] || : > /srv/jud/deploy.host.lock
 chown root:docker /srv/jud/deploy.host.lock; chmod 660 /srv/jud/deploy.host.lock
 docker network inspect jud-observability >/dev/null 2>&1 \

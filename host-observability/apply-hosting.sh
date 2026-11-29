@@ -30,7 +30,7 @@ if [[ "$mode" == --dry-run ]]; then
 fi
 [[ "$mode" == --apply ]] || { echo "unknown mode" >&2; exit 2; }
 mkdir -p "$STATE/queue-shared" "$STATE/credentials" "$STATE/releases"
-[[ -n "$NEW_CRED" ]] && install -m 600 "$NEW_CRED" "$CRED"
+if [[ -n "$NEW_CRED" && ! "$NEW_CRED" -ef "$CRED" ]]; then install -m 600 "$NEW_CRED" "$CRED"; fi
 chmod 700 "$STATE/queue-shared" "$STATE/credentials"; chmod 600 "$CRED"
 chown -R 10001:10001 "$STATE/queue-shared" "$STATE/credentials"
 REL="$STATE/releases/$(python3 -c 'import uuid;print(uuid.uuid4().hex)')"

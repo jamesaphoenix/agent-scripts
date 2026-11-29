@@ -1,0 +1,10 @@
+[Unit]
+Description=Stack check two minutes after boot, then every 5 minutes
+
+[Timer]
+OnBootSec=2min
+OnUnitActiveSec=5min
+Unit=jud-stack-check.service
+
+[Install]
+WantedBy=timers.target

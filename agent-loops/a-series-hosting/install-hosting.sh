@@ -3,7 +3,7 @@
 # Smart Cub). Idempotent. Run as root from a checkout of agent-scripts on the box:
 #   sudo agent-loops/a-series-hosting/install-hosting.sh [--retention-apply]
 # It installs Docker, the daemon config, memory slices, /srv/jud, the collector network and
-# the host jobs. It does not create the deploy user, sshd, collector, tunnels or app stacks:
+# the host jobs, the Docker boot wait for Tailscale and the stack check. It does not create the deploy user, sshd, collector, tunnels or app stacks:
 # see README.md for those steps and their order.
 set -euo pipefail
 [[ "$(id -u)" == 0 ]] || { echo 'Run as root on the hosting box.' >&2; exit 1; }
@@ -58,12 +58,16 @@ docker network inspect jud-observability >/dev/null 2>&1 \
   || docker network create --label jud.scope=staging-observability jud-observability >/dev/null
 
 # 5. Tooling under /opt/jud-ci (same root as the CI box, so shared units work unchanged).
-install -d -m 755 "$target/agent-loops/a-series-ci/retention" "$target/agent-loops/a-series-hosting"/{cleanup,disk-check,alert,deploy-user}
+install -d -m 755 "$target/agent-loops/a-series-ci/retention" "$target/agent-loops/a-series-hosting"/{cleanup,disk-check,alert,deploy-user,boot,stack-check}
 install -m 755 "$ci/retention/jud-image-retention.py" "$ci/retention/collect-snapshot.py" "$target/agent-loops/a-series-ci/retention/"
+install -m 644 "$ci/ports.json" "$target/agent-loops/a-series-ci/ports.json"   # port registry read by stack-check
 install -m 755 "$here/cleanup/host-cleanup.sh" "$target/agent-loops/a-series-hosting/cleanup/"
 install -m 755 "$here/disk-check/disk-check.py" "$target/agent-loops/a-series-hosting/disk-check/"
 install -m 755 "$here/alert/host-alert.py" "$target/agent-loops/a-series-hosting/alert/"
 install -m 755 "$here"/deploy-user/*.sh "$target/agent-loops/a-series-hosting/deploy-user/"
+install -m 755 "$here/boot/wait-for-tailscale.sh" "$target/agent-loops/a-series-hosting/boot/"
+install -m 755 "$here/stack-check/stack-check.py" "$target/agent-loops/a-series-hosting/stack-check/"
+install -m 644 "$here/stack-check/stack-check.json" "$target/agent-loops/a-series-hosting/stack-check/"
 install -m 644 "$here/README.md" "$target/agent-loops/a-series-hosting/README.md"
 [[ -e /etc/jud/image-retention.json ]] || install -m 644 "$ci/retention/image-retention.example.json" /etc/jud/image-retention.json
 
@@ -71,13 +75,19 @@ install -m 644 "$here/README.md" "$target/agent-loops/a-series-hosting/README.md
 install -m 644 "$ci/retention/jud-image-retention.service" "$ci/retention/jud-image-retention.timer" \
   "$here/cleanup/jud-host-cleanup.service" "$here/cleanup/jud-host-cleanup.timer" \
   "$here/disk-check/jud-disk-check.service" "$here/disk-check/jud-disk-check.timer" \
+  "$here/stack-check/jud-stack-check.service" "$here/stack-check/jud-stack-check.timer" \
   "$here/alert/jud-host-alert@.service" /etc/systemd/system/
+# Docker waits for the Tailscale address at boot. daemon-reload below only re-reads units: Docker is
+# NOT restarted (live-restore keeps containers up either way), the drop-in applies from the next boot.
+install -d -m 755 /etc/systemd/system/docker.service.d
+install -m 644 "$here/boot/10-jud-wait-tailscale.conf" /etc/systemd/system/docker.service.d/10-jud-wait-tailscale.conf
 if [[ $retention_apply == 1 ]]; then
   install -d -m 755 /etc/systemd/system/jud-image-retention.service.d
   install -m 644 "$here/retention/10-apply.conf" /etc/systemd/system/jud-image-retention.service.d/10-apply.conf
 fi
 systemctl daemon-reload
-systemctl enable --now jud-image-retention.timer jud-host-cleanup.timer jud-disk-check.timer
+systemctl enable --now jud-image-retention.timer jud-host-cleanup.timer jud-disk-check.timer jud-stack-check.timer
+echo 'boot: docker.service now waits for the Tailscale address (takes effect at the next boot; Docker was not restarted)'
 
 docker --version; docker compose version
 systemctl list-timers 'jud-*' --no-pager

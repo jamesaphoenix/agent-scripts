@@ -1900,23 +1900,35 @@ class PageLocationBindingTests(unittest.TestCase):
             "name": "Production hostname and debug exemptions", "triggerId": "83",
             "filter": [{"type": "equals", "parameter": [{"key": "arg0", "value": "{{hostname}}"}]}],
         })
+        # Redacted v16 shapes, including the original ecommerce hostname override.
+        # Include unrelated parameters before and after the setting under test.
+        setting = gtmctl._template_parameter
         for index, (name, kind, table) in enumerate(tags):
-            setting = gtmctl._template_parameter
-            previous = "https://example.org{{Page Path}}" if index == 2 else "{{APP - DLV - page_location}}"
+            if kind == "googtag":
+                rows = [("send_page_view", "false"), ("page_location", "{{APP - DLV - page_location}}"),
+                        ("allow_google_signals", "false")]
+                parameters = [setting("tagId", "{{GA4 stream lookup}}")]
+            elif index == 1:
+                rows = [("route_surface", "{{route}}"), ("page_location", "{{APP - DLV - page_location}}"),
+                        ("page_path", "{{sanitized path}}")]
+                parameters = [gtmctl._boolean_parameter("sendEcommerceData", False)]
+            else:
+                rows = [("items", "{{ecommerce items}}"), ("page_location", "https://example.org{{Page Path}}")]
+                parameters = [gtmctl._boolean_parameter("sendEcommerceData", False)]
+            parameters.append({"type": "list", "key": table, "list": [
+                {"type": "map", "map": [setting("parameter", key), setting("parameterValue", val)]}
+                for key, val in rows
+            ]})
+            if kind == "gaawe":
+                parameters.extend([setting("eventName", "page_view" if index == 1 else "{{Event}}"),
+                                   setting("measurementIdOverride", "{{GA4 stream lookup}}")])
             workspace["tags"].append({
                 "tagId": str(156 + index), "name": name, "type": kind, "fingerprint": f"f-{index}",
-                "firingTriggerId": ["83"], "blockingTriggerId": ["172"],
-                "consentSettings": gtmctl._consent_settings(["analytics_storage"]),
-                "parameter": [
-                    setting("eventName", "page_view" if index == 1 else "{{Event}}"),
-                    {"type": "list", "key": table, "list": [
-                        {"type": "map", "map": [setting("parameter", "page_location"),
-                                               setting("parameterValue", previous)]},
-                        {"type": "map", "map": [setting("parameter", "debug_mode"),
-                                               setting("parameterValue", "{{QA debug flag}}")]},
-                    ]},
-                ],
+                "firingTriggerId": ["83"] if index < 2 else ["81", "82", "83", "84"],
+                "consentSettings": {"consentStatus": "notSet"},
+                "monitoringMetadata": {"type": "map"}, "parameter": parameters,
             })
+        workspace["tags"][1]["blockingTriggerId"] = ["172", "178"]
         return value
 
     def test_scoped_mode_preserves_unowned_configuration_and_is_idempotent(self) -> None:
@@ -1935,7 +1947,9 @@ class PageLocationBindingTests(unittest.TestCase):
                 for original, actual in zip(default[kind], review[kind], strict=True):
                     expected = gtmctl._mutable_resource(original)
                     if original["name"] in value["managed"]["ga4PageLocationBinding"]["tagNames"]:
-                        expected["parameter"][1]["list"][0]["map"][1]["value"] = "{{" + self.variable_name + "}}"
+                        for row in expected["parameter"][1]["list"]:
+                            if row["map"][0]["value"] == "page_location":
+                                row["map"][1]["value"] = "{{" + self.variable_name + "}}"
                     self.assertEqual(gtmctl._mutable_resource(actual), expected)
             self.assertEqual(review["builtInVariable"], [])
             writes = [request for request in mock.state.requests if request["method"] == "PUT"]
@@ -1959,15 +1973,25 @@ class PageLocationBindingTests(unittest.TestCase):
                 control.plan()
             workspace["variables"] = variables
             last = workspace["tags"][-1]
-            last["parameter"][1]["list"][0]["map"][0]["value"] = "unrelated"
+            last["parameter"][1]["list"][-1]["map"][0]["value"] = "unrelated"
             with self.assertRaisesRegex(gtmctl.GtmCtlError, "one page_location row"):
                 control.apply("review")
             self.assertFalse(any(r["method"] in {"PUT", "DELETE"} for r in mock.state.requests))
             last = mock.state.workspaces["9"]["tags"][-1]
-            last["consentSettings"] = {}
-            with self.assertRaisesRegex(gtmctl.GtmCtlError, "analytics_storage"):
+            last["type"] = "awct"
+            with self.assertRaisesRegex(gtmctl.GtmCtlError, "must be a Google tag or GA4 event tag"):
                 control.resume("review")
             self.assertFalse(any(r["method"] == "PUT" for r in mock.state.requests))
+
+    def test_existing_additional_consent_requirement_is_preserved(self) -> None:
+        with RunningMockServer() as mock:
+            value = self.install_baseline(mock)
+            original = mock.state.workspaces["3"]["tags"][-1]
+            original["consentSettings"] = gtmctl._consent_settings(["analytics_storage"])
+            control = gtmctl.GtmControlPlane(value, mock.client())
+            control.apply("review")
+            updated = mock.state.workspaces["9"]["tags"][-1]
+            self.assertEqual(updated["consentSettings"], original["consentSettings"])
 
     def test_resume_after_interrupted_scoped_update_only_writes_remaining_tags(self) -> None:
         with RunningMockServer() as mock:
@@ -1987,11 +2011,10 @@ class PageLocationBindingTests(unittest.TestCase):
             del value["managed"]["ga4PageLocationBinding"]
             existing = mock.state.workspaces["3"]["tags"][-2]
             existing["name"] = "APP - GA4 event - Allowed marketing event"
-            existing.pop("blockingTriggerId")
             control = gtmctl.GtmControlPlane(value, mock.client())
             with self.assertRaisesRegex(gtmctl.GtmCtlError, "Full reconciliation"):
                 control.plan()
-            existing["parameter"][0]["value"] = "{{Event}}"
+            existing["parameter"][2]["value"] = "{{Event}}"
             existing["blockingTriggerId"] = ["183"]
             with self.assertRaisesRegex(gtmctl.GtmCtlError, "blocking trigger"):
                 control.apply("review")

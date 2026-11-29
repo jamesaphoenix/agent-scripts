@@ -66,8 +66,8 @@ of just the GA4 landing-location settings. Set the following optional object und
 
 Supply exact workspace names. The project that provisions the variable owns its consent-aware
 value and tests any allowed campaign identifiers. The container must already contain the variable
-and the named Google or GA4 event tags. Each tag must explicitly require analytics storage and
-have one existing `page_location` setting. For a newly introduced variable, provision it in the
+and the named Google or GA4 event tags. Each tag must have one existing `page_location` setting. The binding preserves the
+workspace consent settings, including `notSet` when the application handles consent. For a newly introduced variable, provision it in the
 project's dedicated review workspace, then use `resume` there.
 
 With this option, `plan`, `apply`, `resume` and `validate` report

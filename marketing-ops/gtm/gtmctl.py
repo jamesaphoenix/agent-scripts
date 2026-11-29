@@ -1759,13 +1759,6 @@ def _page_location_tag_body(existing: Mapping[str, Any], variable_name: str) -> 
     table_key = {"googtag": "configSettingsTable", "gaawe": "eventSettingsTable"}.get(tag.get("type"))
     if table_key is None:
         raise GtmCtlError(f"{tag['name']!r} must be a Google tag or GA4 event tag")
-    consent = tag.get("consentSettings", {})
-    consent_types = consent.get("consentType", {}).get("list", [])
-    if consent.get("consentStatus") != "needed" or not any(
-        item.get("value") == "analytics_storage" for item in consent_types
-    ):
-        raise GtmCtlError(f"{tag['name']!r} must require analytics_storage")
-
     tables = [p for p in tag.get("parameter", []) if p.get("key") == table_key]
     if len(tables) != 1 or tables[0].get("type") != "list":
         raise GtmCtlError(f"{tag['name']!r} must have one {table_key} list")

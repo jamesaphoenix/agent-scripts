@@ -15,14 +15,61 @@ builds and deploys. Hetzner stays the second load-balancer origin for both produ
 | `jud-image-retention.timer` | hourly | Release and image retention (`../a-series-ci/retention/`, shared code). Keeps the current release, two healthy ones, anything under 48 hours and every image a container references. Dry run until installed with `--retention-apply` |
 | `jud-host-cleanup.timer` | daily 04:10 | `cleanup/host-cleanup.sh`: dangling image layers, build cache over 7 days, journal over 1 GiB. Never containers, volumes or tagged images. Skips while a deploy holds `/srv/jud/deploy.host.lock` |
 | `jud-disk-check.timer` | every 15 min | `disk-check/disk-check.py`: warning at 75% used, critical at 85% used, 85% inodes or under 50 GiB free. Critical exits 1 once (then daily), which triggers the alert |
+| `jud-stack-check.timer` | 2 min after boot, then every 5 min | `stack-check/stack-check.py`: expected containers running and health URLs answering (set in `stack-check/stack-check.json`, ports from `../a-series-ci/ports.json`). Inspect only, plus one narrow self-heal. Exits 1 only after a failure on two consecutive runs. Skips while a deploy holds the lock or `stack-check-disabled` exists |
+| `docker.service.d/10-jud-wait-tailscale.conf` | every boot | Docker starts after `tailscaled` and `boot/wait-for-tailscale.sh` waits up to 120 s for the Tailscale address. Always lets Docker start, even if the address never appears |
 | `jud-host-alert@.service` | on failure | `alert/host-alert.py`: one email per unit per day through Resend |
 | `jud-{prod,staging,data,observability}.slice` | always | Memory ceilings, below |
 
 The staging backup timer and the staging database and OTLP firewall units are installed by the
 Octospark repo (`scripts/ops/staging-backups/install.sh`, `deploy/minisforum/prepare_host.py`).
 
-Pause switches: `touch /srv/jud/maintenance/retention-disabled` or
-`/srv/jud/maintenance/cleanup-disabled`.
+Pause switches: `touch /srv/jud/maintenance/retention-disabled`,
+`/srv/jud/maintenance/cleanup-disabled` or `/srv/jud/maintenance/stack-check-disabled`.
+
+## After a reboot
+
+Expected recovery sequence:
+
+1. `tailscaled` starts and brings up `100.89.165.104`.
+2. `docker.service` is ordered after it, and `wait-for-tailscale.sh` holds Docker for up to 120 s
+   until the address is assigned. If it never is, it logs a warning and Docker starts anyway: the
+   loopback-bound production stacks must never depend on Tailscale.
+3. Docker starts containers by restart policy (`always`, tunnels `unless-stopped`). With the
+   address present, the staging Postgres containers and the collector bind it normally.
+4. The tunnels reconnect to Cloudflare on their own.
+5. `jud-stack-check` first runs 2 minutes after boot. It starts a container itself only in one
+   case (below); everything else down is reported. A failure alerts only when seen twice in a row,
+   so a real problem emails about 5 to 7 minutes after boot (once per day per unit).
+
+Self-heal allow-list: `docker start` runs only for the newest container of a component, with
+restart policy `always` or `unless-stopped`, not running, whose `State.Error` contains
+`cannot assign requested address` (the Tailscale address was not there when Docker tried to start
+it), and only once per container per boot. `address already in use` is deliberately excluded (it
+will not fix itself). Older stopped containers are rollback targets and are never started.
+
+Check by hand:
+
+```sh
+systemctl status jud-stack-check
+journalctl -u jud-stack-check -n 50
+sudo python3 /opt/jud-ci/agent-loops/a-series-hosting/stack-check/stack-check.py --dry-run
+systemctl show docker -p After -p Wants | grep tailscaled
+journalctl -b -u docker -g jud-wait-tailscale
+```
+
+Known limit: the two staging Postgres containers are not in `jud-data.slice` (their cgroup parent
+is empty, so they run in `system.slice`). That is set by the app repos' compose files and the
+memory budget above does not yet protect them.
+
+### Reboot rehearsal
+
+Before: `sudo python3 .../stack-check/stack-check.py --report` is clean; the Hetzner standby is
+healthy and serving (both productions answer through it); no deploy is running; tell anyone
+using staging. After the reboot, give it 3 minutes, then check: `systemctl is-active tailscaled
+docker`; `journalctl -b -u docker -g jud-wait-tailscale` shows the address assigned; `docker ps`
+lists every stack; `curl -fsS http://127.0.0.1:32133/health/status` and the API health URLs
+answer; `journalctl -u jud-stack-check -n 20` ends with `ok`; the public sites answer through the
+tunnels; remove any `stack-check-disabled` flag you set.
 
 ## Memory budget (28 GiB)
 
@@ -90,8 +137,9 @@ Same registry as `../a-series-ci/ports.json`: APIs on loopback (32080, 32090, 32
 
 ## Rollback
 
-`sudo systemctl disable --now jud-image-retention.timer jud-host-cleanup.timer jud-disk-check.timer`
-stops every job. Removing `/etc/systemd/system/jud-*.slice` and recreating containers returns
+`sudo systemctl disable --now jud-image-retention.timer jud-host-cleanup.timer jud-disk-check.timer jud-stack-check.timer`
+stops every job. `sudo rm /etc/systemd/system/docker.service.d/10-jud-wait-tailscale.conf && sudo systemctl daemon-reload`
+removes the Docker boot wait (no restart needed). Removing `/etc/systemd/system/jud-*.slice` and recreating containers returns
 them to `system.slice`. Removing `/etc/ssh/sshd_config.d/10-jud-deploy.conf` and stopping
 `ssh.socket` closes the deploy path.
 

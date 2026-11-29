@@ -20,6 +20,7 @@ FROM_REF = 'op://octospark-services/prod/RESEND_FROM_EMAIL'
 HINTS = {
     'jud-disk-check.service': 'Disk space is critical. Run `docker system df` and `df -h /`, then see agent-loops/a-series-hosting/README.md (Disk full).',
     'jud-host-cleanup.service': 'The daily Docker hygiene job failed.',
+    'jud-stack-check.service': 'An expected stack or container is down or unhealthy on two consecutive checks. The journal names the stack and check. See agent-loops/a-series-hosting/README.md (After a reboot).',
     'jud-image-retention.service': 'Release and image retention failed, so old releases are not being pruned.',
 }
 

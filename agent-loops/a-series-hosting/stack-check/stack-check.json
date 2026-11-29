@@ -1,0 +1,50 @@
+{
+  "version": 1,
+  "comment": "Expected running set for the hosting box. A component selects containers by compose 'project' + 'service' labels or by container 'name' (fnmatch); the NEWEST matching container is the current one and older stopped ones (rollback targets) are ignored. 'health' resolves host and port from ../../a-series-ci/ports.json by 'project' and 'name' so port numbers live in one place.",
+  "stacks": {
+    "trace-learn-prod": {
+      "components": [
+        {"project": "trace-learn-prod", "service": "api", "health": {"project": "trace-learn-prod", "name": "api", "path": "/health"}},
+        {"project": "trace-learn-prod", "service": "worker"},
+        {"project": "trace-learn-prod", "service": "cloudsql-proxy"}
+      ]
+    },
+    "trace-learn-staging": {
+      "components": [
+        {"project": "trace-learn-staging", "service": "api", "health": {"project": "trace-learn-staging", "name": "api", "path": "/health"}},
+        {"project": "trace-learn-staging", "service": "worker"}
+      ]
+    },
+    "octospark-prod": {
+      "components": [
+        {"project": "octospark-prod", "service": "api", "health": {"project": "octospark-prod", "name": "api", "path": "/health"}},
+        {"project": "octospark-prod", "service": "mcp"}
+      ]
+    },
+    "octospark-staging": {
+      "components": [
+        {"project": "octospark-staging", "service": "api", "health": {"project": "octospark-staging", "name": "api", "path": "/health"}},
+        {"project": "octospark-staging", "service": "mcp"}
+      ]
+    },
+    "tunnels": {
+      "components": [
+        {"name": "jud-trace-learn-prod-tunnel"},
+        {"name": "jud-trace-learn-staging-tunnel"},
+        {"name": "jud-octospark-prod-tunnel"},
+        {"name": "jud-octospark-staging-tunnel"}
+      ]
+    },
+    "staging-data": {
+      "components": [
+        {"name": "trace-learn-staging-data-postgres-1"},
+        {"name": "octospark-staging-data-postgres-1"}
+      ]
+    },
+    "collector": {
+      "components": [
+        {"name": "jud-host-otel", "health": {"project": "jud-observability", "name": "health", "path": "/health/status"}}
+      ]
+    }
+  }
+}

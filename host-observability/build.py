@@ -116,9 +116,69 @@ def minisforum(shared, identity='minisforum'):
     for route in ROUTES:
         rule = shared['processors']['filter/containers-' + route]['metrics']['datapoint']
         rule[0] = 'attributes["container_name"] != nil and not IsMatch(attributes["container_name"], "^/?%s-.*")' % route
+    # Staging-only Managed Prometheus cost controls: drop high-volume metric families
+    # with zero live alert, dashboard, or release-check consumers. Production pipelines
+    # (octospark-prod, trace-learn-prod) remain completely untouched.
+    for route, metric_rules in STAGING_METRIC_DROP_RULES.items():
+        proc_name = 'filter/staging-cost-controls-' + route
+        shared['processors'][proc_name] = {
+            'error_mode': 'ignore',
+            'metrics': {'metric': list(metric_rules)},
+        }
+        pipeline_procs = shared['service']['pipelines']['metrics/' + route]['processors']
+        if proc_name not in pipeline_procs:
+            insert_at = pipeline_procs.index('filter/cpu_noise') if 'filter/cpu_noise' in pipeline_procs else len(pipeline_procs)
+            pipeline_procs.insert(insert_at, proc_name)
     # The host identity is this MinisForum box, not the Synology NAS.
     raw = json.dumps(shared).replace('synology-primary', identity)
     return json.loads(raw)
+
+
+STAGING_METRIC_DROP_RULES = {
+    'octospark-staging': (
+        'IsMatch(name, "^render_host_.*")',
+        'name == "render_output_bytes"',
+        'name == "render_scratch_free_ratio"',
+        'IsMatch(name, "^temporal_activity_execution_latency(_milliseconds)?$")',
+        'IsMatch(name, "^temporal_workflow_endtoend_latency(_milliseconds)?$")',
+        'IsMatch(name, "^temporal_workflow_task_execution_latency(_milliseconds)?$")',
+        'IsMatch(name, "^temporal_request_latency(_milliseconds)?$")',
+        'IsMatch(name, "^temporal_long_request_latency(_milliseconds)?$")',
+        'IsMatch(name, "^temporal_activity_schedule_to_start_latency(_milliseconds)?$")',
+        'IsMatch(name, "^temporal_sticky_cache_hit(_total)?$")',
+        'IsMatch(name, "^temporal_worker_start(_total)?$")',
+        'IsMatch(name, "^temporal_request(_total)?$")',
+        'IsMatch(name, "^temporal_long_request(_total)?$")',
+        'IsMatch(name, "^temporal_long_request_failure(_total)?$")',
+        'IsMatch(name, "^temporal_activity_poll_no_task(_total)?$")',
+        'name == "tx_agent_kit_api_request_db_statements"',
+        'name == "http.client.request.duration"',
+    ),
+    'trace-learn-staging': (
+        'IsMatch(name, "^temporal_activity_succeed_endtoend_latency(_milliseconds)?$")',
+        'IsMatch(name, "^temporal_activity_execution_latency(_milliseconds)?$")',
+        'IsMatch(name, "^temporal_workflow_task_execution_latency(_milliseconds)?$")',
+        'IsMatch(name, "^temporal_workflow_endtoend_latency(_milliseconds)?$")',
+        'IsMatch(name, "^temporal_workflow_task_replay_latency(_milliseconds)?$")',
+        'IsMatch(name, "^temporal_activity_task_received(_total)?$")',
+        'IsMatch(name, "^temporal_long_request_latency(_milliseconds)?$")',
+        'IsMatch(name, "^temporal_request_latency(_milliseconds)?$")',
+        'IsMatch(name, "^temporal_sticky_cache_hit(_total)?$")',
+        'IsMatch(name, "^temporal_workflow_completed(_total)?$")',
+        'IsMatch(name, "^temporal_activity_schedule_to_start_latency(_milliseconds)?$")',
+        'name == "temporal_worker_task_slots_used"',
+        'name == "temporal_num_pollers"',
+        'IsMatch(name, "^temporal_request(_total)?$")',
+        'IsMatch(name, "^temporal_long_request(_total)?$")',
+        'IsMatch(name, "^temporal_long_request_failure(_total)?$")',
+        'IsMatch(name, "^temporal_workflow_task_queue_poll_empty(_total)?$")',
+        'IsMatch(name, "^temporal_worker_start(_total)?$")',
+        'IsMatch(name, "^temporal_activity_poll_no_task(_total)?$")',
+        'name == "temporal_sticky_cache_size"',
+        'IsMatch(name, "^temporal_workflow_task_queue_poll_succeed(_total)?$")',
+        'name == "http.client.request.duration"',
+    ),
+}
 
 
 ROUTES = ('octospark-staging', 'octospark-prod', 'trace-learn-staging', 'trace-learn-prod')

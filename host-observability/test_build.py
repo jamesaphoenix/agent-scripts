@@ -157,6 +157,22 @@ class Hosting(unittest.TestCase):
         self.assertIn('minisforum-hosting', json.dumps(hosting['processors']['resource/octospark-prod']))
         self.assertNotIn('solar', json.dumps(hosting))
 
+    def test_staging_cost_control_filters_apply_only_to_staging_pipelines(self):
+        hosting = build('hosting')
+        for staging_route in ('octospark-staging', 'trace-learn-staging'):
+            proc = 'filter/staging-cost-controls-' + staging_route
+            self.assertIn(proc, hosting['processors'])
+            self.assertIn(proc, hosting['service']['pipelines']['metrics/' + staging_route]['processors'])
+        for prod_route in ('octospark-prod', 'trace-learn-prod'):
+            self.assertNotIn('filter/staging-cost-controls-' + prod_route, hosting['processors'])
+            self.assertTrue(all(not p.startswith('filter/staging-cost-controls-')
+                                for p in hosting['service']['pipelines']['metrics/' + prod_route]['processors']))
+        octo_rules = hosting['processors']['filter/staging-cost-controls-octospark-staging']['metrics']['metric']
+        self.assertIn('IsMatch(name, "^render_host_.*")', octo_rules)
+        self.assertTrue(all('temporal_activity_succeed_endtoend_latency' not in r for r in octo_rules))
+        tl_rules = hosting['processors']['filter/staging-cost-controls-trace-learn-staging']['metrics']['metric']
+        self.assertTrue(any('temporal_activity_succeed_endtoend_latency' in r for r in tl_rules))
+
     def test_ingress_binds_only_the_hosting_tailscale_address_and_loopback_health(self):
         service = compose('hosting', docker_gid=988)['services']['host-collector']
         self.assertEqual(['100.89.165.104:%d:%d' % pair for pair in INGRESS.values()] + ['127.0.0.1:32133:13133'], service['ports'])

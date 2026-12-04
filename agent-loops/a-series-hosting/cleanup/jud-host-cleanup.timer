@@ -1,0 +1,11 @@
+[Unit]
+Description=Daily hosting box hygiene
+
+[Timer]
+OnCalendar=*-*-* 04:10:00
+RandomizedDelaySec=10min
+Persistent=true
+Unit=jud-host-cleanup.service
+
+[Install]
+WantedBy=timers.target

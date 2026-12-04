@@ -1,0 +1,14 @@
+[Unit]
+Description=Email an alert for failed host job %i
+
+[Service]
+Type=oneshot
+EnvironmentFile=/etc/jud/staging-backups-service.env
+EnvironmentFile=/etc/jud/host-alert.env
+Environment=OP_CONFIG_DIR=/var/lib/jud-host-alert/op
+Environment=PATH=/usr/local/bin:/usr/bin:/bin
+StateDirectory=jud-host-alert
+ExecStart=/usr/bin/python3 /opt/jud-ci/agent-loops/a-series-hosting/alert/host-alert.py %i
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectHome=true

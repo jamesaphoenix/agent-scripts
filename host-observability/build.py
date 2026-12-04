@@ -14,8 +14,12 @@ def rewrite_identities(rule, replacements):
     return rule
 
 
-PROFILES = ('synology', 'minisforum')
-TAILSCALE_IP = '100.124.34.45'      # MinisForum; native ingress is published only here (and health on loopback)
+PROFILES = ('synology', 'minisforum', 'hosting')
+# Native ingress is published only on the host's Tailscale address (and health on loopback).
+# `minisforum` is the original shared CI + hosting box; `hosting` is the dedicated hosting box.
+TAILSCALE_IPS = {'minisforum': '100.124.34.45', 'hosting': '100.89.165.104'}
+HOST_IDENTITY = {'minisforum': 'minisforum', 'hosting': 'minisforum-hosting'}
+TAILSCALE_IP = TAILSCALE_IPS['minisforum']
 DOCKER_API = '1.44'                 # Docker Engine 29 refuses older client API versions
 MINISFORUM_SLICE = 'jud-observability.slice'
 
@@ -26,8 +30,8 @@ def build(profile='synology'):
     if profile not in PROFILES:
         raise ValueError('unknown profile ' + profile)
     shared = json.loads((ROOT / 'profiles/synology-existing.json').read_text())
-    if profile == 'minisforum':
-        return minisforum(shared)
+    if profile in TAILSCALE_IPS:
+        return minisforum(shared, HOST_IDENTITY[profile])
     solar = json.loads((ROOT / 'profiles/gowithsolar.json').read_text())
     # Force the project before native Google exporters can inspect resource overrides.
     for name, exporter in shared['exporters'].items():
@@ -86,7 +90,7 @@ def build(profile='synology'):
     shared['service']['telemetry'] = solar['service']['telemetry']
     return shared
 
-def minisforum(shared):
+def minisforum(shared, identity='minisforum'):
     """One collector for Octospark and Trace Learn, staging and production, on MinisForum.
 
     Routes, GCP projects, tail sampling and per-route exporters are exactly the Synology
@@ -112,9 +116,69 @@ def minisforum(shared):
     for route in ROUTES:
         rule = shared['processors']['filter/containers-' + route]['metrics']['datapoint']
         rule[0] = 'attributes["container_name"] != nil and not IsMatch(attributes["container_name"], "^/?%s-.*")' % route
-    # The host identity is MinisForum, not the Synology NAS.
-    raw = json.dumps(shared).replace('synology-primary', 'minisforum')
+    # Staging-only Managed Prometheus cost controls: drop high-volume metric families
+    # with zero live alert, dashboard, or release-check consumers. Production pipelines
+    # (octospark-prod, trace-learn-prod) remain completely untouched.
+    for route, metric_rules in STAGING_METRIC_DROP_RULES.items():
+        proc_name = 'filter/staging-cost-controls-' + route
+        shared['processors'][proc_name] = {
+            'error_mode': 'ignore',
+            'metrics': {'metric': list(metric_rules)},
+        }
+        pipeline_procs = shared['service']['pipelines']['metrics/' + route]['processors']
+        if proc_name not in pipeline_procs:
+            insert_at = pipeline_procs.index('filter/cpu_noise') if 'filter/cpu_noise' in pipeline_procs else len(pipeline_procs)
+            pipeline_procs.insert(insert_at, proc_name)
+    # The host identity is this MinisForum box, not the Synology NAS.
+    raw = json.dumps(shared).replace('synology-primary', identity)
     return json.loads(raw)
+
+
+STAGING_METRIC_DROP_RULES = {
+    'octospark-staging': (
+        'IsMatch(name, "^render_host_.*")',
+        'name == "render_output_bytes"',
+        'name == "render_scratch_free_ratio"',
+        'IsMatch(name, "^temporal_activity_execution_latency(_milliseconds)?$")',
+        'IsMatch(name, "^temporal_workflow_endtoend_latency(_milliseconds)?$")',
+        'IsMatch(name, "^temporal_workflow_task_execution_latency(_milliseconds)?$")',
+        'IsMatch(name, "^temporal_request_latency(_milliseconds)?$")',
+        'IsMatch(name, "^temporal_long_request_latency(_milliseconds)?$")',
+        'IsMatch(name, "^temporal_activity_schedule_to_start_latency(_milliseconds)?$")',
+        'IsMatch(name, "^temporal_sticky_cache_hit(_total)?$")',
+        'IsMatch(name, "^temporal_worker_start(_total)?$")',
+        'IsMatch(name, "^temporal_request(_total)?$")',
+        'IsMatch(name, "^temporal_long_request(_total)?$")',
+        'IsMatch(name, "^temporal_long_request_failure(_total)?$")',
+        'IsMatch(name, "^temporal_activity_poll_no_task(_total)?$")',
+        'name == "tx_agent_kit_api_request_db_statements"',
+        'name == "http.client.request.duration"',
+    ),
+    'trace-learn-staging': (
+        'IsMatch(name, "^temporal_activity_succeed_endtoend_latency(_milliseconds)?$")',
+        'IsMatch(name, "^temporal_activity_execution_latency(_milliseconds)?$")',
+        'IsMatch(name, "^temporal_workflow_task_execution_latency(_milliseconds)?$")',
+        'IsMatch(name, "^temporal_workflow_endtoend_latency(_milliseconds)?$")',
+        'IsMatch(name, "^temporal_workflow_task_replay_latency(_milliseconds)?$")',
+        'IsMatch(name, "^temporal_activity_task_received(_total)?$")',
+        'IsMatch(name, "^temporal_long_request_latency(_milliseconds)?$")',
+        'IsMatch(name, "^temporal_request_latency(_milliseconds)?$")',
+        'IsMatch(name, "^temporal_sticky_cache_hit(_total)?$")',
+        'IsMatch(name, "^temporal_workflow_completed(_total)?$")',
+        'IsMatch(name, "^temporal_activity_schedule_to_start_latency(_milliseconds)?$")',
+        'name == "temporal_worker_task_slots_used"',
+        'name == "temporal_num_pollers"',
+        'IsMatch(name, "^temporal_request(_total)?$")',
+        'IsMatch(name, "^temporal_long_request(_total)?$")',
+        'IsMatch(name, "^temporal_long_request_failure(_total)?$")',
+        'IsMatch(name, "^temporal_workflow_task_queue_poll_empty(_total)?$")',
+        'IsMatch(name, "^temporal_worker_start(_total)?$")',
+        'IsMatch(name, "^temporal_activity_poll_no_task(_total)?$")',
+        'name == "temporal_sticky_cache_size"',
+        'IsMatch(name, "^temporal_workflow_task_queue_poll_succeed(_total)?$")',
+        'name == "http.client.request.duration"',
+    ),
+}
 
 
 ROUTES = ('octospark-staging', 'octospark-prod', 'trace-learn-staging', 'trace-learn-prod')
@@ -122,7 +186,7 @@ INGRESS = {'octospark-staging': (32018, 4318), 'octospark-prod': (32019, 4319),
            'trace-learn-staging': (32118, 4320), 'trace-learn-prod': (32119, 4321)}
 
 
-def compose(profile='minisforum'):
+def compose(profile='minisforum', docker_gid='115'):
     """Compose file for the collector. Synology's is the checked-in compose.synology.json."""
     if profile == 'synology':
         return json.loads((ROOT / 'compose.synology.json').read_text())
@@ -131,7 +195,7 @@ def compose(profile='minisforum'):
             'container_name': 'jud-host-otel',
             'image': IMAGE,
             'user': '10001:10001',
-            'group_add': ['115'],                 # gid of `docker` on MinisForum: read the docker.sock mount
+            'group_add': [str(docker_gid)],       # gid of `docker` on the host (115 on the CI box): read the docker.sock mount
             'restart': 'always',
             'init': True,
             'mem_limit': '768m',
@@ -152,7 +216,7 @@ def compose(profile='minisforum'):
                 '/sys:/hostfs/sys:ro',
                 '/srv/jud/observability/queue-shared:/var/lib/shared-queue',
             ],
-            'ports': ['%s:%d:%d' % (TAILSCALE_IP, host, container) for host, container in INGRESS.values()]
+            'ports': ['%s:%d:%d' % (TAILSCALE_IPS[profile], host, container) for host, container in INGRESS.values()]
                      + ['127.0.0.1:32133:13133'],
             'networks': {'telemetry': {'aliases': ['jud-otel']}},
             'logging': {'driver': 'json-file', 'options': {'max-size': '10m', 'max-file': '3'}},
@@ -169,5 +233,6 @@ if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--profile', choices=PROFILES, default='synology')
     parser.add_argument('--compose', action='store_true', help='print the compose file instead of the collector config')
+    parser.add_argument('--docker-gid', default='115', help="gid of the host's docker group (getent group docker)")
     args = parser.parse_args()
-    print(json.dumps(compose(args.profile) if args.compose else build(args.profile), indent=2))
+    print(json.dumps(compose(args.profile, args.docker_gid) if args.compose else build(args.profile), indent=2))

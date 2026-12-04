@@ -147,4 +147,38 @@ class Minisforum(unittest.TestCase):
         self.assertIn('+  "cgroup_parent": "jud-observability.slice"', text)
 
 
+
+class Hosting(unittest.TestCase):
+    """The dedicated hosting box: same four routes as `minisforum`, its own address and identity."""
+
+    def test_same_pipelines_as_the_shared_box_under_its_own_identity(self):
+        hosting, shared = build('hosting'), build('minisforum')
+        self.assertEqual(json.loads(json.dumps(hosting).replace('minisforum-hosting', 'minisforum')), shared)
+        self.assertIn('minisforum-hosting', json.dumps(hosting['processors']['resource/octospark-prod']))
+        self.assertNotIn('solar', json.dumps(hosting))
+
+    def test_staging_cost_control_filters_apply_only_to_staging_pipelines(self):
+        hosting = build('hosting')
+        for staging_route in ('octospark-staging', 'trace-learn-staging'):
+            proc = 'filter/staging-cost-controls-' + staging_route
+            self.assertIn(proc, hosting['processors'])
+            self.assertIn(proc, hosting['service']['pipelines']['metrics/' + staging_route]['processors'])
+        for prod_route in ('octospark-prod', 'trace-learn-prod'):
+            self.assertNotIn('filter/staging-cost-controls-' + prod_route, hosting['processors'])
+            self.assertTrue(all(not p.startswith('filter/staging-cost-controls-')
+                                for p in hosting['service']['pipelines']['metrics/' + prod_route]['processors']))
+        octo_rules = hosting['processors']['filter/staging-cost-controls-octospark-staging']['metrics']['metric']
+        self.assertIn('IsMatch(name, "^render_host_.*")', octo_rules)
+        self.assertTrue(all('temporal_activity_succeed_endtoend_latency' not in r for r in octo_rules))
+        tl_rules = hosting['processors']['filter/staging-cost-controls-trace-learn-staging']['metrics']['metric']
+        self.assertTrue(any('temporal_activity_succeed_endtoend_latency' in r for r in tl_rules))
+
+    def test_ingress_binds_only_the_hosting_tailscale_address_and_loopback_health(self):
+        service = compose('hosting', docker_gid=988)['services']['host-collector']
+        self.assertEqual(['100.89.165.104:%d:%d' % pair for pair in INGRESS.values()] + ['127.0.0.1:32133:13133'], service['ports'])
+        self.assertEqual(['988'], service['group_add'])
+        self.assertEqual('jud-observability.slice', service['cgroup_parent'])
+        self.assertNotIn('100.124.34.45', json.dumps(service))
+
+
 if __name__=='__main__': unittest.main()

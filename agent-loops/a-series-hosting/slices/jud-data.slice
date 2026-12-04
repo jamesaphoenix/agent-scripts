@@ -1,0 +1,11 @@
+# Hosting box budget (28 GiB RAM). See ../README.md before changing.
+[Unit]
+Description=JUD staging databases
+Documentation=file:///opt/jud-ci/agent-loops/a-series-hosting/README.md
+
+[Slice]
+MemoryHigh=3584M
+MemoryMax=4G
+MemorySwapMax=0
+CPUWeight=400
+IOWeight=400

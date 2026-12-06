@@ -29,7 +29,11 @@ if (( dry )); then
   python3 "$HERE/primary/stacks.py" stop --dry-run 2>&1 | while IFS= read -r line; do log "$line"; done
   # upsmon wrote the power-down flag for this rehearsal. Left behind, the next ordinary reboot
   # would power-cycle the UPS, so remove it (never on a manual --dry-run, which upsmon did not start).
-  (( manual )) || rm -f /etc/killpower
+  if (( ! manual )); then
+    if [[ -e /etc/killpower ]]; then log 'DRY RUN: power-down flag /etc/killpower was set by upsmon (a real run would make the UPS cut the outlets); removing it'
+    else log 'DRY RUN: WARNING /etc/killpower is missing: a real run would NOT make the UPS cut the outlets'; fi
+    rm -f /etc/killpower
+  fi
   log 'DRY RUN complete: nothing was stopped. Restart NUT afterwards (see README, Rehearsal).'
   exit 0
 fi

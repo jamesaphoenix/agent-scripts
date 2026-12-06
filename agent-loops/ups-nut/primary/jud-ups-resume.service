@@ -1,0 +1,14 @@
+[Unit]
+Description=Start the containers the UPS shutdown stopped (tunnels are unless-stopped and would stay down)
+After=docker.service
+Wants=docker.service
+ConditionPathExists=/var/lib/jud-ups/stopped.json
+OnFailure=jud-host-alert@%n.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 /opt/jud-ci/agent-loops/ups-nut/primary/stacks.py resume
+TimeoutStartSec=10min
+
+[Install]
+WantedBy=multi-user.target

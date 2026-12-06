@@ -22,6 +22,8 @@ HINTS = {
     'jud-host-cleanup.service': 'The daily Docker hygiene job failed.',
     'jud-stack-check.service': 'An expected stack or container is down or unhealthy on two consecutive checks. The journal names the stack and check. See agent-loops/a-series-hosting/README.md (After a reboot).',
     'jud-image-retention.service': 'Release and image retention failed, so old releases are not being pruned.',
+    'jud-ups-check.service': 'The UPS shutdown chain is broken on two consecutive checks (driver, upsd, upsmon, a secondary not connected, or a leftover dry-run flag). A power cut may not shut the machines down cleanly. Run `sudo python3 /opt/jud-ci/agent-loops/ups-nut/primary/ups-check.py --report`; see agent-loops/ups-nut/README.md.',
+    'jud-ups-resume.service': 'After a UPS shutdown, some containers could not be started again. Run `sudo python3 /opt/jud-ci/agent-loops/ups-nut/primary/stacks.py resume`; see agent-loops/ups-nut/README.md.',
 }
 
 

@@ -1,0 +1,42 @@
+#!/usr/bin/env bash
+# upssched CMDSCRIPT on the primary. Runs as the unprivileged `nut` user with one argument: the
+# timer or event name from upssched.conf. The only action with an effect is `onbatt-shutdown`
+# (the on-battery timer expired): it asks upsmon for a forced shutdown of every machine.
+# Everything is logged to the journal (tag jud-ups-event) and to /var/lib/jud-ups/events/log;
+# events worth an email are handed to the root notifier through events/pending.
+set -u
+export PATH=/usr/sbin:/usr/bin:/sbin:/bin
+event="${1:-unknown}"
+dir=/var/lib/jud-ups/events
+# shellcheck disable=SC1091
+[[ -r /etc/nut/jud-ups.env ]] && . /etc/nut/jud-ups.env
+seconds="${ON_BATTERY_SHUTDOWN_SECONDS:-300}"
+dry=''; [[ -e /etc/nut/jud-ups-dry-run ]] && dry=' (DRY RUN flag is set)'
+
+case "$event" in
+  onbatt)          message="UPS on battery: mains power lost. Every machine shuts down in ${seconds}s unless power returns"; mail=1 ;;
+  online)          message='UPS back on mains power; shutdown timer cancelled'; mail=1 ;;
+  onbatt-shutdown) message="UPS on battery for ${seconds}s: forcing shutdown of every machine"; mail=1 ;;
+  lowbatt)         message='UPS battery is low: upsmon shuts everything down now'; mail=1 ;;
+  fsd)             message='Forced shutdown is in progress'; mail=0 ;;
+  shutdown)        message='This machine is shutting down on UPS request'; mail=0 ;;
+  commbad)         message='Lost communication with the UPS for 2 minutes (USB cable, driver or upsd)'; mail=1 ;;
+  commok)          message='Communication with the UPS is back'; mail=0 ;;
+  nocomm)          message='The UPS has been unreachable for 5 minutes'; mail=1 ;;
+  replbatt)        message='The UPS reports that its battery needs replacing'; mail=1 ;;
+  *)               message="Unhandled UPS event: $event"; mail=0 ;;
+esac
+message="$message$dry"
+logger -t jud-ups-event -- "$event: $message"
+stamp="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+if [[ -d "$dir" && -w "$dir" ]]; then
+  printf '%s\t%s\t%s\n' "$stamp" "$event" "$message" >> "$dir/log"
+  (( mail )) && printf '%s\t%s\t%s\n' "$stamp" "$event" "$message" >> "$dir/pending"
+fi
+
+if [[ "$event" == onbatt-shutdown ]]; then
+  # Signals the running upsmon, which sets FSD on upsd (the secondaries follow) and then runs
+  # SHUTDOWNCMD (jud-ups-shutdown) on this box.
+  upsmon -c fsd || logger -t jud-ups-event -- 'ERROR: upsmon -c fsd failed'
+fi
+exit 0

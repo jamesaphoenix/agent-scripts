@@ -1,0 +1,269 @@
+import importlib.util
+import json
+import re
+import subprocess
+import tempfile
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+BASE = ROOT / 'agent-loops/ups-nut'
+
+
+def sources():
+    return [p for p in BASE.rglob('*') if p.is_file() and '__pycache__' not in p.parts]
+
+
+def load(path, name):
+    spec = importlib.util.spec_from_file_location(name, path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+stacks = load(BASE / 'primary/stacks.py', 'ups_stacks')
+check = load(BASE / 'primary/ups-check.py', 'ups_check')
+notify = load(BASE / 'primary/ups-notify.py', 'ups_notify')
+SETTINGS = check.settings((BASE / 'settings.env').read_text())
+
+HOSTING = ['jud-octospark-prod-tunnel', 'jud-trace-learn-staging-tunnel', 'octospark-prod-api-1',
+           'octospark-prod-worker-1', 'octospark-prod-redis-1', 'octospark-staging-data-postgres-1',
+           'trace-learn-prod-api-1', 'trace-learn-prod-cloudsql-proxy-1', 'trace-learn-staging-data-postgres-1',
+           'jud-host-otel']
+PLANS = {
+    'octospark.json': {'version': 1, 'project': 'octospark', 'phases': {
+        'ingress': ['jud-octospark-*-tunnel'], 'app': ['octospark-*-api-*', 'octospark-*-worker-*'],
+        'support': ['octospark-*-redis-*'], 'data': ['octospark-staging-data-postgres-*']}},
+    'trace-learn.json': {'version': 1, 'project': 'trace-learn', 'phases': {
+        'ingress': ['jud-trace-learn-*-tunnel'], 'app': ['trace-learn-*-api-*'],
+        'support': ['trace-learn-*-cloudsql-proxy-*'], 'data': ['trace-learn-staging-data-postgres-*']}},
+    'host.json': json.loads((BASE / 'primary/host.json').read_text()),
+}
+
+
+class FakeDocker:
+    def __init__(self, names, down=(), gone=(), ready_after=0, fail_start=()):
+        self.containers = [{'id': 'id-' + n, 'name': n} for n in names]
+        self.events = []
+        self.down, self.gone, self.fail_start = set(down), set(gone), set(fail_start)
+        self.ready_after = ready_after
+
+    def running(self):
+        return list(self.containers)
+
+    def stop(self, container_id, timeout):
+        self.events.append(('stop', container_id[3:]))
+        return True
+
+    def is_running(self, container_id):
+        name = container_id[3:]
+        return None if name in self.gone else name not in self.down
+
+    def start(self, container_id):
+        self.events.append(('start', container_id[3:]))
+        return container_id[3:] not in self.fail_start
+
+    def ready(self):
+        self.ready_after -= 1
+        return self.ready_after < 0
+
+
+def plans(tmp, extra=None):
+    for name, plan in {**PLANS, **(extra or {})}.items():
+        (Path(tmp) / name).write_text(plan if isinstance(plan, str) else json.dumps(plan))
+    return stacks.load_plans(tmp)
+
+
+class Stop(unittest.TestCase):
+    def test_phases_run_in_order_and_every_hosting_container_is_planned(self):
+        with tempfile.TemporaryDirectory() as tmp, tempfile.TemporaryDirectory() as state:
+            merged, problems = plans(tmp)
+            self.assertEqual([], problems)
+            docker = FakeDocker(HOSTING)
+            lines = []
+            self.assertEqual([], stacks.stop(docker, merged, state, out=lines.append))
+            stopped = [name for _, name in docker.events]
+            self.assertEqual(sorted(HOSTING), sorted(stopped))
+            phase_of = {c['name']: c['phase'] for c in json.loads((Path(state) / 'stopped.json').read_text())['containers']}
+            order = [stacks.PHASES.index(phase_of[name]) for name in stopped]
+            self.assertEqual(sorted(order), order)
+            self.assertEqual('ingress', phase_of['jud-octospark-prod-tunnel'])
+            self.assertEqual('data', phase_of['octospark-staging-data-postgres-1'])
+            self.assertEqual('telemetry', phase_of['jud-host-otel'])
+            self.assertFalse(any('unplanned' in line for line in lines))
+
+    def test_tunnels_stop_before_apps_and_databases_after_them(self):
+        self.assertLess(stacks.PHASES.index('ingress'), stacks.PHASES.index('app'))
+        self.assertLess(stacks.PHASES.index('app'), stacks.PHASES.index('data'))
+        self.assertEqual('telemetry', stacks.PHASES[-1])
+
+    def test_dry_run_stops_nothing_and_writes_no_state(self):
+        with tempfile.TemporaryDirectory() as tmp, tempfile.TemporaryDirectory() as state:
+            merged, _ = plans(tmp)
+            docker = FakeDocker(HOSTING)
+            stacks.stop(docker, merged, state, dry_run=True, out=lambda line: None)
+            self.assertEqual([], docker.events)
+            self.assertEqual([], list(Path(state).iterdir()))
+
+    def test_unplanned_containers_are_reported_and_left_alone(self):
+        with tempfile.TemporaryDirectory() as tmp, tempfile.TemporaryDirectory() as state:
+            merged, _ = plans(tmp)
+            docker = FakeDocker(HOSTING + ['someone-elses-container'])
+            lines = []
+            stacks.stop(docker, merged, state, out=lines.append)
+            self.assertNotIn(('stop', 'someone-elses-container'), docker.events)
+            self.assertTrue(any('unplanned' in line and 'someone-elses-container' in line for line in lines))
+
+    def test_a_broken_plan_is_reported_and_the_others_still_apply(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            merged, problems = plans(tmp, {'bad.json': '{not json', 'phase.json': {'version': 1, 'phases': {'later': ['x']}}})
+            self.assertEqual(2, len(problems))
+            self.assertTrue(merged['ingress'])
+
+
+class Resume(unittest.TestCase):
+    def record(self, state):
+        stacks.write_state(state, {'version': 1, 'containers': [
+            {'id': 'id-tunnel', 'name': 'tunnel', 'phase': 'ingress'},
+            {'id': 'id-api', 'name': 'api', 'phase': 'app'},
+            {'id': 'id-postgres', 'name': 'postgres', 'phase': 'data'},
+            {'id': 'id-old', 'name': 'old', 'phase': 'app'}]})
+
+    def test_starts_only_what_is_down_in_reverse_order_and_archives_the_record(self):
+        with tempfile.TemporaryDirectory() as state:
+            self.record(state)
+            docker = FakeDocker([], down={'tunnel', 'postgres'}, gone={'old'})
+            self.assertEqual([], stacks.resume(docker, state, out=lambda line: None))
+            self.assertEqual([('start', 'postgres'), ('start', 'tunnel')], docker.events)
+            self.assertFalse((Path(state) / 'stopped.json').exists())
+            self.assertTrue((Path(state) / 'stopped.last.json').exists())
+
+    def test_a_failed_start_keeps_the_record_for_another_attempt(self):
+        with tempfile.TemporaryDirectory() as state:
+            self.record(state)
+            docker = FakeDocker([], down={'tunnel'}, fail_start={'tunnel'})
+            self.assertEqual(['tunnel'], stacks.resume(docker, state, out=lambda line: None))
+            self.assertTrue((Path(state) / 'stopped.json').exists())
+
+    def test_waits_for_docker_and_gives_up_without_losing_the_record(self):
+        with tempfile.TemporaryDirectory() as state:
+            self.record(state)
+            docker = FakeDocker([], down={'tunnel'}, ready_after=2)
+            self.assertEqual([], stacks.resume(docker, state, out=lambda line: None, sleep=lambda s: None))
+            self.record(state)
+            never = FakeDocker([], ready_after=10 ** 6)
+            self.assertEqual(['docker'], stacks.resume(never, state, out=lambda line: None, wait=10, sleep=lambda s: None))
+            self.assertTrue((Path(state) / 'stopped.json').exists())
+
+    def test_nothing_recorded_is_not_an_error(self):
+        with tempfile.TemporaryDirectory() as state:
+            self.assertEqual([], stacks.resume(FakeDocker([]), state, out=lambda line: None))
+
+
+class Check(unittest.TestCase):
+    UNITS = {'nut-driver@eaton.service': 'active', 'nut-server.service': 'active', 'nut-monitor.service': 'active'}
+    CLIENTS = ['127.0.0.1', '100.124.34.45', '100.77.197.1']
+    LISTEN = ['127.0.0.1', '100.89.165.104']
+
+    def evaluate(self, **changes):
+        values = dict(units=self.UNITS, upsc=(0, {'ups.status': 'OL CHRG'}, ''), clients=self.CLIENTS,
+                      listeners=self.LISTEN, addresses=['192.168.68.51', '100.89.165.104'], config=SETTINGS,
+                      dry_run_flag=False, killpower=False)
+        values.update(changes)
+        return check.evaluate(**values)
+
+    def test_healthy_and_on_battery_are_both_fine(self):
+        self.assertEqual(([], False), self.evaluate())
+        self.assertEqual(([], False), self.evaluate(upsc=(0, {'ups.status': 'OB DISCHRG'}, '')))
+
+    def test_every_secondary_in_the_settings_must_be_connected(self):
+        self.assertEqual({'ci': '100.124.34.45', 'mac-studio': '100.77.197.1'}, check.secondaries(SETTINGS['SECONDARIES']))
+        problems, _ = self.evaluate(clients=['127.0.0.1', '100.124.34.45'])
+        self.assertEqual(1, len(problems))
+        self.assertIn('mac-studio', problems[0])
+
+    def test_missing_listener_heals_only_when_the_address_exists(self):
+        problems, heal = self.evaluate(listeners=['127.0.0.1'])
+        self.assertTrue(heal and problems)
+        problems, heal = self.evaluate(listeners=['127.0.0.1'], addresses=['192.168.68.51'])
+        self.assertFalse(heal)
+        self.assertIn('not assigned', problems[0])
+
+    def test_leftover_flags_dead_units_silent_ups_and_bad_battery_are_problems(self):
+        self.assertIn('NOT shut anything down', self.evaluate(dry_run_flag=True)[0][0])
+        self.assertIn('power-cycle', self.evaluate(killpower=True)[0][0])
+        self.assertIn('nut-monitor.service is inactive', self.evaluate(units={**self.UNITS, 'nut-monitor.service': 'inactive'})[0][0])
+        self.assertIn('does not answer', self.evaluate(upsc=(1, {}, 'Error: Data stale'))[0][0])
+        self.assertIn('battery replacement', self.evaluate(upsc=(0, {'ups.status': 'OL RB'}, ''))[0][0])
+
+
+class Notify(unittest.TestCase):
+    def test_one_mail_lists_every_queued_event_and_leads_with_the_latest(self):
+        lines = ['2026-12-07T08:00:00Z\tonbatt\tUPS on battery', '2026-12-07T08:00:20Z\tonline\tUPS back on mains power']
+        key, subject, text = notify.compose(lines, 'hosting')
+        self.assertEqual('[hosting] UPS: UPS back on mains power', subject)
+        self.assertIn('UPS on battery', text)
+        self.assertEqual(key, notify.compose(lines, 'hosting')[0])
+        with self.assertRaises(ValueError):
+            notify.compose(['garbage'], 'hosting')
+
+
+class Configuration(unittest.TestCase):
+    def test_timings_fit_inside_systemds_final_stage_and_the_macs_ups_window(self):
+        off, on = int(SETTINGS['UPS_OFF_DELAY_SECONDS']), int(SETTINGS['UPS_ON_DELAY_SECONDS'])
+        wait = int(SETTINGS['PRIMARY_POWERCYCLE_WAIT'])
+        self.assertGreaterEqual(on - off, 30, 'outlets must stay dead long enough for every machine to see AC loss')
+        self.assertGreater(wait, off + 15, 'the reboot fallback must not fire before the outlet cut')
+        self.assertLess(wait, 85, 'systemd kills final-stage hooks after 90 seconds')
+        # The Mac halts in UPS mode and keeps power for 300 s. The usual sequence must end before that.
+        self.assertLess(int(SETTINGS['SECONDARY_WAIT_SECONDS']) + 90 + off, 300)
+        self.assertGreater(int(SETTINGS['POWEROFF_FAILSAFE_SECONDS']),
+                           int(SETTINGS['STACK_STOP_TIMEOUT_SECONDS']) + int(SETTINGS['SECONDARY_WAIT_SECONDS']))
+        self.assertGreaterEqual(int(SETTINGS['ON_BATTERY_SHUTDOWN_SECONDS']), 60)
+
+    def test_installers_render_the_policy_from_the_settings(self):
+        primary = (BASE / 'primary/install-primary.sh').read_text()
+        for needle in ('AT ONBATT   * START-TIMER onbatt-shutdown $ON_BATTERY_SHUTDOWN_SECONDS',
+                       'AT ONLINE   * CANCEL-TIMER onbatt-shutdown', 'offdelay = $UPS_OFF_DELAY_SECONDS',
+                       'ondelay = $UPS_ON_DELAY_SECONDS', 'POWEROFF_WAIT=$PRIMARY_POWERCYCLE_WAIT',
+                       'SHUTDOWNCMD "/usr/local/sbin/jud-ups-shutdown"', 'LISTEN $PRIMARY_ADDRESS $PRIMARY_PORT',
+                       'ALLOW_NOT_ALL_LISTENERS true', 'upsmon primary', 'upsmon secondary'):
+            self.assertIn(needle, primary)
+        for path in ('secondary-linux/install-secondary.sh', 'secondary-macos/install-launchd.sh'):
+            text = (BASE / path).read_text()
+            self.assertIn('MONITOR $UPS_NAME@$PRIMARY_ADDRESS:$PRIMARY_PORT 1 upsmon_secondary $password secondary', text)
+
+    def test_no_password_is_committed_and_none_is_echoed(self):
+        for path in sources():
+            text = path.read_text()
+            self.assertIsNone(re.search(r'password\s*=\s*[A-Za-z0-9]{12,}', text), path)
+            self.assertIsNone(re.search(r'^\s*echo .*\$(password|UPSMON_\w+_PASSWORD)\b', text, re.M), path)
+
+    def test_the_event_script_forces_shutdown_only_when_the_timer_fires(self):
+        text = (BASE / 'primary/jud-ups-event').read_text()
+        self.assertEqual(1, text.count('upsmon -c fsd ||'))
+        self.assertIn('if [[ "$event" == onbatt-shutdown ]]; then', text)
+
+    def test_dry_run_never_powers_off(self):
+        for path, flag in (('primary/jud-ups-shutdown', '/etc/nut/jud-ups-dry-run'),
+                           ('secondary-linux/jud-ups-shutdown-secondary', '/etc/nut/jud-ups-dry-run'),
+                           ('secondary-macos/shutdown.sh', '$state/dry-run')):
+            text = (BASE / path).read_text()
+            self.assertIn(flag, text, path)
+            self.assertLess(text.index('exit 0'), text.rindex('shutdown -h'), path)
+
+    def test_shell_scripts_parse(self):
+        scripts = [p for p in sources() if p.read_text().startswith('#!') and 'bash' in p.read_text().splitlines()[0]]
+        self.assertGreaterEqual(len(scripts), 8)
+        for script in scripts:
+            self.assertEqual(0, subprocess.run(['bash', '-n', str(script)]).returncode, script)
+
+    def test_the_mac_client_is_registered_for_the_studio(self):
+        registry = json.loads((ROOT / 'launchd-tasks/registry.json').read_text())
+        task = next(t for t in registry['tasks'] if t.get('id') == 'ups-nut')
+        self.assertEqual(('mac-studio', 'com.jud.ups-nut', True), (task['machine'], task['launchdLabel'], task['enabled']))
+        self.assertIn('com.jud.ups-nut', (BASE / 'secondary-macos/install-launchd.sh').read_text())
+
+
+if __name__ == '__main__':
+    unittest.main()

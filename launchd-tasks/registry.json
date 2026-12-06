@@ -348,6 +348,24 @@
         ]
       },
       "notes": "A single locked native observer checks NAS releases, public APIs and native compute. After 48 continuous healthy hours on unchanged releases, removes only obsolete Studio observability and stopped migrated application containers. Keeps CI databases, Redis, Temporal, all volumes, images, unrelated jobs and reusable caches. No agent dispatch or workflow starts from health probes."
+    },
+    {
+      "id": "ups-nut",
+      "name": "UPS client (NUT upsmon, shuts the Studio down on a power cut)",
+      "enabled": true,
+      "machine": "mac-studio",
+      "launchdLabel": "com.jud.ups-nut",
+      "schedule": "KeepAlive daemon, RunAtLoad, ThrottleInterval 30s",
+      "requiresOpServiceAccount": false,
+      "install": {
+        "kind": "command",
+        "workdir": "/Users/jamesphoenix/agent-runtime/just-understanding-data/agent-scripts",
+        "command": [
+          "bash",
+          "agent-loops/ups-nut/secondary-macos/install-launchd.sh"
+        ]
+      },
+      "notes": "Homebrew upsmon as a NUT secondary of the Eaton 3P 1300 on the A Series hosting box (upsd at 100.89.165.104:3493 over Tailscale). When the hosting box announces a forced shutdown (300s on battery, or low battery), or the UPS was on battery and the hosting box stops answering, it runs sudo -n /sbin/shutdown -h -u now through the existing passwordless sudo rule; UPS mode keeps the Mac powered for five minutes so the UPS can cut it and it starts again when power returns (pmset autorestart 1). First install needs the secondary password on stdin (--password-stdin, from /etc/jud/ups-nut.secrets on the hosting box); the plain registry command refreshes and keeps the stored one. Config, logs and events under state/ups-nut/. Rehearse without shutting down: touch state/ups-nut/dry-run (remove it afterwards). Runbook: agent-loops/ups-nut/README.md."
     }
   ]
 }

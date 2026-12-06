@@ -1,0 +1,8 @@
+{
+  "version": 1,
+  "project": "host",
+  "comment": "Host-owned containers. The application stacks' plans come from their own repositories (octospark: deploy/minisforum/ups-shutdown-plan.json, smart-cub-learning: the same path).",
+  "phases": {
+    "telemetry": ["jud-host-otel"]
+  }
+}

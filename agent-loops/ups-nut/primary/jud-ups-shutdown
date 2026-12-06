@@ -1,0 +1,57 @@
+#!/usr/bin/env bash
+# upsmon SHUTDOWNCMD on the primary (hosting box). Runs as root when the UPS is critical or the
+# on-battery timer fired (forced shutdown). By then upsmon has already told upsd, waited for the
+# secondaries to log out and written /etc/killpower.
+#   1. stop the application stacks in order (stacks.py; plans in /etc/jud/ups-shutdown.d)
+#   2. wait, bounded, until the secondaries stop answering
+#   3. power off. The NUT shutdown hook then tells the UPS to cut and restore the outlets.
+# It never returns without powering off, except in dry-run mode: `jud-ups-shutdown --dry-run`, or
+# the flag file /etc/nut/jud-ups-dry-run (rehearsals), where it only logs what it would do.
+set -u
+export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+HERE=/opt/jud-ci/agent-loops/ups-nut
+# shellcheck disable=SC1091
+[[ -r /etc/nut/jud-ups.env ]] && . /etc/nut/jud-ups.env
+SECONDARIES="${SECONDARIES:-}"
+SECONDARY_WAIT_SECONDS="${SECONDARY_WAIT_SECONDS:-120}"
+STACK_STOP_TIMEOUT_SECONDS="${STACK_STOP_TIMEOUT_SECONDS:-300}"
+POWEROFF_FAILSAFE_SECONDS="${POWEROFF_FAILSAFE_SECONDS:-540}"
+FLAG=/etc/nut/jud-ups-dry-run
+
+log() { logger -t jud-ups-shutdown -- "$*" 2>/dev/null; echo "jud-ups-shutdown: $*"; }
+
+dry=0; manual=0
+[[ "${1:-}" == --dry-run ]] && { dry=1; manual=1; }
+[[ -e "$FLAG" ]] && dry=1
+
+if (( dry )); then
+  log "DRY RUN: would stop the stacks, wait for [$SECONDARIES] and power off"
+  python3 "$HERE/primary/stacks.py" stop --dry-run 2>&1 | while IFS= read -r line; do log "$line"; done
+  # upsmon wrote the power-down flag for this rehearsal. Left behind, the next ordinary reboot
+  # would power-cycle the UPS, so remove it (never on a manual --dry-run, which upsmon did not start).
+  (( manual )) || rm -f /etc/killpower
+  log 'DRY RUN complete: nothing was stopped. Restart NUT afterwards (see README, Rehearsal).'
+  exit 0
+fi
+
+log "forced shutdown: stopping stacks, then waiting up to ${SECONDARY_WAIT_SECONDS}s for [$SECONDARIES]"
+# Failsafe: whatever happens below, the box powers off.
+systemd-run --quiet --collect --unit=jud-ups-poweroff-failsafe --on-active="$POWEROFF_FAILSAFE_SECONDS" \
+  /usr/bin/systemctl poweroff >/dev/null 2>&1 || log 'warning: could not arm the power-off failsafe'
+
+timeout --kill-after=10 "$STACK_STOP_TIMEOUT_SECONDS" python3 "$HERE/primary/stacks.py" stop 2>&1 \
+  | while IFS= read -r line; do log "$line"; done
+
+deadline=$(( SECONDS + SECONDARY_WAIT_SECONDS ))
+for entry in $SECONDARIES; do
+  name="${entry%%=*}"; address="${entry#*=}"
+  while ping -c 1 -W 1 "$address" >/dev/null 2>&1; do
+    if (( SECONDS >= deadline )); then log "warning: $name ($address) still answers; powering off anyway"; break; fi
+    sleep 2
+  done
+  ping -c 1 -W 1 "$address" >/dev/null 2>&1 || log "$name ($address) is down"
+done
+
+sync
+log 'powering off; the UPS will cut and restore the outlets'
+/usr/bin/systemctl poweroff || /sbin/shutdown -h now

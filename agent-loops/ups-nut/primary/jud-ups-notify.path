@@ -1,0 +1,9 @@
+[Unit]
+Description=Email queued UPS power events
+
+[Path]
+PathExists=/var/lib/jud-ups/events/pending
+Unit=jud-ups-notify.service
+
+[Install]
+WantedBy=multi-user.target

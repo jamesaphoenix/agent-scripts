@@ -1,0 +1,10 @@
+[Unit]
+Description=UPS chain check five minutes after boot, then every 5 minutes
+
+[Timer]
+OnBootSec=5min
+OnUnitActiveSec=5min
+Unit=jud-ups-check.service
+
+[Install]
+WantedBy=timers.target

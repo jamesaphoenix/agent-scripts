@@ -187,12 +187,14 @@ export interface FailoverConfig {
   source: string;
 }
 
-/** Strong coding models first on the Claude subscription, then the ChatGPT (Codex) subscription. */
+/** Strong coding models first on the Claude subscription, then ChatGPT (Codex), then Google Gemini. */
 export const DEFAULT_CANDIDATES: CandidateRef[] = [
   { provider: "anthropic", model: "claude-opus-5-5" },
   { provider: "anthropic", model: "claude-sonnet-5" },
   { provider: "openai-codex", model: "gpt-6-astra" },
   { provider: "openai-codex", model: "gpt-5.5" },
+  { provider: "google", model: "gemini-4-neon" },
+  { provider: "google", model: "gemini-3.1-pro-preview" },
 ];
 
 export function parseCandidateList(raw: string | string[]): CandidateRef[] {

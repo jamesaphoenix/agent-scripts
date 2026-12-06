@@ -5,6 +5,7 @@ here as versioned code and shared by both Macs.
 
 | Extension | What it does |
 |---|---|
+| `google-auth/` | Populates `GEMINI_API_KEY` for `pi --provider google` from macOS keychain (`jud_gemini_api_key`) or `~/.config/jud-secrets/jud_gemini_api_key` with zero 1Password reads at startup. Adds `/google-auth` |
 | `web-search/` | `web_search` (Brave Search API) and `web_fetch` (URL to cleaned text) tools |
 | `subscription-failover/` | Switches model when a subscription hits a usage limit, rate limit, overload or auth error, then re-sends the interrupted prompt. Adds `/failover` |
 
@@ -98,7 +99,8 @@ Candidate order, first match wins:
 2. `~/.pi/agent/subscription-failover.json` (or the path in `PI_FAILOVER_CONFIG`); see
    `subscription-failover/config.example.json`
 3. Defaults: `anthropic/claude-opus-5-5`, `anthropic/claude-sonnet-5`,
-   `openai-codex/gpt-6-astra`, `openai-codex/gpt-5.5`
+   `openai-codex/gpt-6-astra`, `openai-codex/gpt-5.5`,
+   `google/gemini-4-neon`, `google/gemini-3.1-pro-preview`
 
 `PI_FAILOVER_DISABLED=1` turns it off. Config file keys: `enabled`, `candidates`,
 `preferPrimary`, `readyTimeoutMs`.

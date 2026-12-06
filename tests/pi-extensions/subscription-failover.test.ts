@@ -99,11 +99,12 @@ describe("extractReset", () => {
 });
 
 describe("config", () => {
-  it("defaults to Claude first then Codex", () => {
+  it("defaults to Claude, then Codex, then Google Gemini", () => {
     const { config } = loadConfig({}, undefined, "/x.json");
     assert.deepEqual(config.candidates, DEFAULT_CANDIDATES);
     assert.equal(config.candidates[0].provider, "anthropic");
-    assert.equal(config.candidates.at(-1)!.provider, "openai-codex");
+    assert.ok(config.candidates.some((c) => c.provider === "openai-codex"));
+    assert.equal(config.candidates.at(-1)!.provider, "google");
     assert.equal(config.enabled, true);
   });
   it("file overrides defaults, env overrides file", () => {

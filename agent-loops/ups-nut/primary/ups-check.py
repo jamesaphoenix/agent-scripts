@@ -5,7 +5,8 @@ a problem is seen on two consecutive runs, so a restart or a deploy does not pag
 Checks: the driver, upsd and upsmon units are active; the UPS answers with fresh data; upsd is
 listening on the Tailscale address the secondaries use; every expected secondary is connected;
 the battery is not flagged for replacement; no dry-run flag or stale power-down flag is left
-behind. Being on battery is not a failure: that is the shutdown path's job.
+behind. Being on battery is not a failure, and neither are the secondaries being off during a
+cut or until the outlet cycle that follows it: that is the shutdown path's job.
 
 One self-heal: if the Tailscale address exists but upsd is not listening on it (it was not there
 when upsd started at boot), restart nut-server. upsmon reconnects by itself.
@@ -23,6 +24,7 @@ SETTINGS = Path('/etc/nut/jud-ups.env')
 STATE = Path('/var/lib/jud-ups/check.json')
 DRY_RUN_FLAG = Path('/etc/nut/jud-ups-dry-run')
 KILLPOWER = Path('/etc/killpower')
+SECONDARIES_OFF = Path('/var/lib/jud-ups/events/secondaries-shutdown')
 
 
 def settings(text):
@@ -52,7 +54,7 @@ def parse_upsc(text):
     return dict(line.split(': ', 1) for line in text.splitlines() if ': ' in line)
 
 
-def evaluate(units, upsc, clients, listeners, addresses, config, dry_run_flag, killpower):
+def evaluate(units, upsc, clients, listeners, addresses, config, dry_run_flag, killpower, secondaries_off=False):
     """Pure decision: returns (problems, heal) from what was observed."""
     problems = []
     heal = False
@@ -75,10 +77,13 @@ def evaluate(units, upsc, clients, listeners, addresses, config, dry_run_flag, k
             problems.append('upsd was not listening on %s (restarting nut-server)' % primary)
         else:
             problems.append('the Tailscale address %s is not assigned, secondaries cannot connect' % primary)
-    if not code:
+    on_battery = not code and 'OB' in variables.get('ups.status', '').split()
+    # During a cut the secondaries shut themselves down on purpose, and stay off until the outlet cycle.
+    if not code and not on_battery and not secondaries_off:
         for name, address in sorted(secondaries(config.get('SECONDARIES', '')).items()):
             if address not in clients:
                 problems.append('secondary %s (%s) is not connected to upsd' % (name, address))
+    if not code:
         if not {'127.0.0.1', '::1'} & set(clients):
             problems.append('the local upsmon is not connected to upsd')
     if dry_run_flag:
@@ -115,7 +120,7 @@ def main(argv=None):
         return 1
     units, upsc, clients, listeners, addresses = observe(config)
     problems, heal = evaluate(units, upsc, clients, listeners, addresses, config,
-                              DRY_RUN_FLAG.exists(), KILLPOWER.exists())
+                              DRY_RUN_FLAG.exists(), KILLPOWER.exists(), SECONDARIES_OFF.exists())
     if args.report:
         variables = upsc[1]
         print('status=%s charge=%s%% runtime=%ss load=%s%%' % tuple(

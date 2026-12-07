@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Installs or refreshes the NUT client on a Linux secondary (the CI box): upsmon watches the
-# Eaton through upsd on the hosting box and shuts this box down when told to.
+# Eaton through upsd on the hosting box and shuts this box down after two minutes on battery, or
+# when the hosting box announces a forced shutdown.
 # Idempotent. Run as root from a checkout of agent-scripts on the box:
 #   sudo agent-loops/ups-nut/secondary-linux/install-secondary.sh --password-file <file>
 #   ... | sudo agent-loops/ups-nut/secondary-linux/install-secondary.sh --password-stdin
@@ -31,11 +32,12 @@ fi
 install -m 644 "$here/settings.env" /etc/nut/jud-ups.env
 rm -f /etc/jud/ups-nut.env /etc/jud/ups-dry-run   # earlier locations
 install -m 755 "$here/secondary-linux/jud-ups-shutdown-secondary" /usr/local/sbin/jud-ups-shutdown-secondary
+install -m 755 "$here/secondary-linux/jud-ups-event-secondary" /usr/local/sbin/jud-ups-event-secondary
 # Removed design: a final-stage wait for the outlet cut (systemd limits that stage to 90 seconds).
 rm -f /usr/lib/systemd/system-shutdown/jud-ups-powercycle-wait /etc/tmpfiles.d/jud-ups.conf /etc/jud/ups-powercycle-wait
 
 cd /etc/nut
-for f in nut.conf upsmon.conf; do [[ -e "$f.dist-orig" || ! -e "$f" ]] || cp -p "$f" "$f.dist-orig"; done
+for f in nut.conf upsmon.conf upssched.conf; do [[ -e "$f.dist-orig" || ! -e "$f" ]] || cp -p "$f" "$f.dist-orig"; done
 changed=0
 write() {
   local tmp; tmp="$(mktemp "/etc/nut/.$1.XXXXXX")"
@@ -54,6 +56,9 @@ RUN_AS_USER nut
 MONITOR $UPS_NAME@$PRIMARY_ADDRESS:$PRIMARY_PORT 1 upsmon_secondary $password secondary
 MINSUPPLIES 1
 SHUTDOWNCMD "/usr/local/sbin/jud-ups-shutdown-secondary"
+NOTIFYCMD /usr/sbin/upssched
+NOTIFYFLAG ONLINE SYSLOG+EXEC
+NOTIFYFLAG ONBATT SYSLOG+EXEC
 POLLFREQ 5
 POLLFREQALERT 5
 DEADTIME 25
@@ -62,6 +67,15 @@ OFFDURATION 30
 RBWARNTIME 43200
 NOCOMMWARNTIME 300
 FINALDELAY 5
+CONF
+write upssched.conf <<CONF
+# Managed by agent-scripts (ups-nut). This box shuts down after
+# $SECONDARY_ON_BATTERY_SHUTDOWN_SECONDS seconds on battery so the battery lasts for the hosting box.
+CMDSCRIPT /usr/local/sbin/jud-ups-event-secondary
+PIPEFN /run/nut/upssched/upssched.pipe
+LOCKFN /run/nut/upssched/upssched.lock
+AT ONBATT * START-TIMER onbatt-shutdown $SECONDARY_ON_BATTERY_SHUTDOWN_SECONDS
+AT ONLINE * CANCEL-TIMER onbatt-shutdown
 CONF
 
 # upsmon connects over Tailscale: start after it. It retries by itself if upsd is not up yet.

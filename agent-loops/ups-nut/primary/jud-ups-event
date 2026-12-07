@@ -1,30 +1,63 @@
 #!/usr/bin/env bash
 # upssched CMDSCRIPT on the primary. Runs as the unprivileged `nut` user with one argument: the
-# timer or event name from upssched.conf. The only action with an effect is `onbatt-shutdown`
-# (the on-battery timer expired): it asks upsmon for a forced shutdown of every machine.
+# timer or event name from upssched.conf.
+# The hosting box shuts down only at low battery, which upsmon handles by itself. The one action
+# taken here is `mains-restart`: mains has been back and stable, but the secondaries shut down
+# during the cut and stay off until the UPS cycles its outlets, so this asks upsmon for a forced
+# shutdown, which ends in that outlet cycle and starts every machine again.
 # Everything is logged to the journal (tag jud-ups-event) and to /var/lib/jud-ups/events/log;
 # events worth an email are handed to the root notifier through events/pending.
 set -u
 export PATH=/usr/sbin:/usr/bin:/sbin:/bin
 event="${1:-unknown}"
 dir=/var/lib/jud-ups/events
+marker="$dir/secondaries-shutdown"
 # shellcheck disable=SC1091
 [[ -r /etc/nut/jud-ups.env ]] && . /etc/nut/jud-ups.env
-seconds="${ON_BATTERY_SHUTDOWN_SECONDS:-300}"
+grace="${SECONDARY_ON_BATTERY_SHUTDOWN_SECONDS:-120}"
+stable="${MAINS_STABLE_RESTART_SECONDS:-300}"
+low="${UPS_LOW_BATTERY_PERCENT:-20}"
 dry=''; [[ -e /etc/nut/jud-ups-dry-run ]] && dry=' (DRY RUN flag is set)'
+restart=0
+
+secondaries_down() {  # names of secondaries that do not answer
+  local entry down=''
+  for entry in ${SECONDARIES:-}; do
+    ping -c 1 -W 2 "${entry#*=}" >/dev/null 2>&1 || ping -c 1 -W 2 "${entry#*=}" >/dev/null 2>&1 || down="$down ${entry%%=*}"
+  done
+  echo "${down# }"
+}
 
 case "$event" in
-  onbatt)          message="UPS on battery: mains power lost. Every machine shuts down in ${seconds}s unless power returns"; mail=1 ;;
-  online)          message='UPS back on mains power; shutdown timer cancelled'; mail=1 ;;
-  onbatt-shutdown) message="UPS on battery for ${seconds}s: forcing shutdown of every machine"; mail=1 ;;
-  lowbatt)         message='UPS battery is low: upsmon shuts everything down now'; mail=1 ;;
-  fsd)             message='Forced shutdown is in progress'; mail=0 ;;
-  shutdown)        message='This machine is shutting down on UPS request'; mail=0 ;;
-  commbad)         message='Lost communication with the UPS for 2 minutes (USB cable, driver or upsd)'; mail=1 ;;
-  commok)          message='Communication with the UPS is back'; mail=0 ;;
-  nocomm)          message='The UPS has been unreachable for 5 minutes'; mail=1 ;;
-  replbatt)        message='The UPS reports that its battery needs replacing'; mail=1 ;;
-  *)               message="Unhandled UPS event: $event"; mail=0 ;;
+  onbatt)   message="UPS on battery: mains power lost. The Mac Studio and CI box shut down after ${grace}s; the hosting box runs until the battery reaches ${low}%"; mail=1 ;;
+  secondaries-down)
+            : > "$marker"
+            message="On battery for over ${grace}s: the Mac Studio and CI box have shut down. The hosting box stays up"; mail=1 ;;
+  online)   if [[ -e "$marker" ]]; then
+              message="UPS back on mains power. If it holds for ${stable}s the hosting box restarts through the UPS outlet cycle to switch the Mac Studio and CI box back on"
+            else
+              message='UPS back on mains power before anything shut down'
+            fi; mail=1 ;;
+  mains-restart)
+            if [[ ! -e "$marker" ]]; then
+              message='Mains stable; no machine was shut down, nothing to do'; mail=0
+            else
+              rm -f "$marker"
+              down="$(secondaries_down)"
+              if [[ -n "$down" ]]; then
+                message="Mains stable for ${stable}s and still off: ${down}. Restarting the hosting box through the UPS outlet cycle to switch everything back on (about 5 minutes; production is served by the standby)"; mail=1; restart=1
+              else
+                message='Mains stable and every secondary answers; no outlet cycle needed'; mail=0
+              fi
+            fi ;;
+  lowbatt)  message="UPS battery is low (${low}%): the hosting box shuts down now and the UPS cuts its outlets"; mail=1 ;;
+  fsd)      message='Forced shutdown is in progress'; mail=0 ;;
+  shutdown) message='This machine is shutting down on UPS request'; mail=0 ;;
+  commbad)  message='Lost communication with the UPS for 2 minutes (USB cable, driver or upsd)'; mail=1 ;;
+  commok)   message='Communication with the UPS is back'; mail=0 ;;
+  nocomm)   message='The UPS has been unreachable for 5 minutes'; mail=1 ;;
+  replbatt) message='The UPS reports that its battery needs replacing'; mail=1 ;;
+  *)        message="Unhandled UPS event: $event"; mail=0 ;;
 esac
 message="$message$dry"
 logger -t jud-ups-event -- "$event: $message"
@@ -34,9 +67,9 @@ if [[ -d "$dir" && -w "$dir" ]]; then
   (( mail )) && printf '%s\t%s\t%s\n' "$stamp" "$event" "$message" >> "$dir/pending"
 fi
 
-if [[ "$event" == onbatt-shutdown ]]; then
-  # Signals the running upsmon, which sets FSD on upsd (the secondaries follow) and then runs
-  # SHUTDOWNCMD (jud-ups-shutdown) on this box.
+if (( restart )); then
+  # Signals the running upsmon, which sets the forced shutdown and runs SHUTDOWNCMD
+  # (jud-ups-shutdown) on this box. The power-off ends with the UPS cutting and restoring its outlets.
   upsmon -c fsd || logger -t jud-ups-event -- 'ERROR: upsmon -c fsd failed'
 fi
 exit 0

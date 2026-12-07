@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Installs or refreshes the NUT client on the Mac Studio as the launchd agent com.jud.ups-nut:
-# upsmon watches the Eaton through upsd on the hosting box and shuts the Mac down when told to.
+# upsmon watches the Eaton through upsd on the hosting box and shuts the Mac down after two
+# minutes on battery, or when the hosting box announces a forced shutdown.
 # No root needed: Homebrew's upsmon runs as the logged-in user and shuts down through the
 # existing passwordless sudo rule for /sbin/shutdown.
 #   agent-loops/ups-nut/secondary-macos/install-launchd.sh --password-stdin   (first install)
@@ -36,7 +37,7 @@ sudo -n -l /sbin/shutdown >/dev/null 2>&1 \
 
 umask 077
 mkdir -p "$STATE/etc" "$STATE/run"
-chmod 755 "$SCRIPT_DIR/shutdown.sh" "$SCRIPT_DIR/notify.sh"
+chmod 755 "$SCRIPT_DIR/shutdown.sh" "$SCRIPT_DIR/notify.sh" "$SCRIPT_DIR/event.sh"
 cat > "$STATE/etc/upsmon.conf" <<CONF
 # Managed by agent-scripts (agent-loops/ups-nut/secondary-macos/install-launchd.sh).
 # Secondary: fed by the Eaton, told what to do by the hosting box. If the UPS was on battery when
@@ -65,6 +66,17 @@ NOTIFYFLAG REPLBATT SYSLOG+EXEC
 NOTIFYFLAG NOCOMM   SYSLOG+EXEC
 CONF
 chmod 600 "$STATE/etc/upsmon.conf"
+cat > "$STATE/etc/upssched.conf" <<CONF
+# Managed by agent-scripts (ups-nut). The Mac shuts down after
+# $SECONDARY_ON_BATTERY_SHUTDOWN_SECONDS seconds on battery so the battery lasts for the hosting box.
+CMDSCRIPT $SCRIPT_DIR/event.sh
+PIPEFN $STATE/run/upssched.pipe
+LOCKFN $STATE/run/upssched.lock
+AT ONBATT * START-TIMER onbatt-shutdown $SECONDARY_ON_BATTERY_SHUTDOWN_SECONDS
+AT ONLINE * CANCEL-TIMER onbatt-shutdown
+CONF
+chmod 600 "$STATE/etc/upssched.conf"
+rm -f "$STATE/run/upssched.pipe" "$STATE/run/upssched.lock"
 
 python3 - "$UPSMON" "$STATE" <<'PY'
 import os

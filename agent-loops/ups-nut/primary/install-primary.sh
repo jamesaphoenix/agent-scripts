@@ -130,14 +130,19 @@ NOTIFYFLAG REPLBATT SYSLOG+EXEC
 NOTIFYFLAG NOCOMM   SYSLOG+EXEC
 CONF
 write upssched.conf <<CONF
-# Managed by agent-scripts (ups-nut). The shutdown policy: $ON_BATTERY_SHUTDOWN_SECONDS seconds
-# on battery, then jud-ups-event asks upsmon for a forced shutdown. Power returning cancels it.
+# Managed by agent-scripts (ups-nut). The hosting box itself shuts down only at low battery
+# (upsmon does that natively). These timers cover the secondaries, which shut themselves down
+# after $SECONDARY_ON_BATTERY_SHUTDOWN_SECONDS seconds on battery: once mains has been back for
+# $MAINS_STABLE_RESTART_SECONDS seconds, jud-ups-event restarts this box through the UPS outlet
+# cycle if a secondary is still off, because only the outlet cycle switches them on again.
 CMDSCRIPT /usr/local/sbin/jud-ups-event
 PIPEFN /run/nut/upssched/upssched.pipe
 LOCKFN /run/nut/upssched/upssched.lock
-AT ONBATT   * START-TIMER onbatt-shutdown $ON_BATTERY_SHUTDOWN_SECONDS
-AT ONLINE   * CANCEL-TIMER onbatt-shutdown
+AT ONBATT   * CANCEL-TIMER mains-restart
+AT ONBATT   * START-TIMER secondaries-down $((SECONDARY_ON_BATTERY_SHUTDOWN_SECONDS + 20))
 AT ONBATT   * EXECUTE onbatt
+AT ONLINE   * CANCEL-TIMER secondaries-down
+AT ONLINE   * START-TIMER mains-restart $MAINS_STABLE_RESTART_SECONDS
 AT ONLINE   * EXECUTE online
 AT LOWBATT  * EXECUTE lowbatt
 AT FSD      * EXECUTE fsd

@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
 """Email a short host alert for a failed systemd unit. No logs or secret values in the mail.
 
-The recipient comes from JUD_ALERT_RECIPIENT (set in /etc/jud/host-alert.env). The Resend
-credentials are read with `op` using the service-account token the staging backup tooling
-already installs in /etc/jud/staging-backups-service.env (two reads per alert)."""
+The recipient comes from JUD_ALERT_RECIPIENT (set in /etc/jud/host-alert.env). The mail goes out
+through Resend from host-alerts@provenagents.dev. The key is read with `op` using the service-account
+token the staging backup tooling already installs in /etc/jud/staging-backups-service.env (one read
+per alert)."""
 import datetime
 import hashlib
 import json
@@ -15,8 +16,9 @@ import sys
 import urllib.error
 import urllib.request
 
-KEY_REF = 'op://octospark-services/prod/RESEND_API_KEY'
-FROM_REF = 'op://octospark-services/prod/RESEND_FROM_EMAIL'
+# Internal infra mail goes out from provenagents.dev, never from a product domain.
+KEY_REF = 'op://api-keys/Resend/api_key'
+SENDER = 'Host alerts <host-alerts@provenagents.dev>'
 HINTS = {
     'jud-disk-check.service': 'Disk space is critical. Run `docker system df` and `df -h /`, then see agent-loops/a-series-hosting/README.md (Disk full).',
     'jud-host-cleanup.service': 'The daily Docker hygiene job failed.',
@@ -72,7 +74,7 @@ def main():
     day = datetime.datetime.now(datetime.timezone.utc).date().isoformat()
     recipient = os.environ.get('JUD_ALERT_RECIPIENT', '')
     payload(sys.argv[1], socket.gethostname(), day, recipient)   # validate before spending op reads
-    print(json.dumps(send(sys.argv[1], socket.gethostname(), day, recipient, read(FROM_REF), read(KEY_REF))))
+    print(json.dumps(send(sys.argv[1], socket.gethostname(), day, recipient, SENDER, read(KEY_REF))))
 
 
 if __name__ == '__main__':

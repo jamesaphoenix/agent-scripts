@@ -16,36 +16,39 @@ The MacBook is not a client: it has its own battery.
 
 ## What happens on a power cut
 
-Everything is set in `settings.env` (installed as `/etc/nut/jud-ups.env`).
+Everything is set in `settings.env` (installed as `/etc/nut/jud-ups.env`). The policy: shed the
+Mac Studio and the CI box early, keep the hosting box up as long as the battery safely allows.
 
-1. Mains fails. The UPS goes on battery; `upsmon` on the hosting box starts a 300 second timer
-   (`upssched`) and an email is queued (best effort: the internet may be down too).
-2. Power back within 300 seconds: the timer is cancelled and nothing else happens.
-3. Still on battery after 300 seconds (or the UPS reports low battery at 30% at any point):
-   the hosting box sets the forced shutdown flag on `upsd`.
-4. Within about 5 seconds both secondaries see it and shut down:
+1. Mains fails. The UPS goes on battery and an email is queued (best effort: the internet may be
+   down too). Each secondary starts its own 120 second timer (`upssched`).
+2. Power back within 120 seconds: the timers are cancelled and nothing else happens.
+3. Still on battery after 120 seconds: the two secondaries shut themselves down.
    - CI box: `systemctl poweroff` (systemd stops the runners and Docker).
-   - Mac Studio: `sudo -n /sbin/shutdown -h -u now`. UPS mode halts cleanly but keeps the power
-     on for five minutes, so the Mac loses AC while "on" and starts again when power returns.
-5. The hosting box runs `jud-ups-shutdown`:
+   - Mac Studio: `sudo -n /sbin/shutdown -h -u now` (clean halt; UPS mode keeps the power on for
+     five more minutes in case the outlet cut comes straight away).
+   The hosting box keeps running alone, which roughly doubles the remaining runtime.
+4. **Mains returns before the battery is low.** The secondaries are off and only an outlet cycle
+   switches them back on. Once mains has been stable for 300 seconds, and a secondary still does
+   not answer, the hosting box restarts itself through that cycle (step 6): about five minutes
+   of hosting downtime with production on the Hetzner standby. If mains fails again inside the
+   300 seconds, the restart is cancelled and the hosting box carries on on battery.
+5. **The battery reaches 20%.** `upsmon` on the hosting box forces the shutdown (step 6). This is
+   its last safe moment: the sequence needs about three minutes.
+6. Forced shutdown on the hosting box (`jud-ups-shutdown`):
+   - any secondary that is still up is told to shut down (forced shutdown flag on `upsd`);
    - `stacks.py stop`: containers stop in order, each with its own signal and grace period:
      tunnels first (Cloudflare drops the origin at once and the Hetzner standby serves
      production), then APIs/MCP/workers, then Redis/proxies/model servers, then the staging
      Postgres containers, then the collector. Each project owns its plan in
-     `/etc/jud/ups-shutdown.d/` (below).
-   - waits up to 120 seconds until both secondaries stop answering;
-   - `systemctl poweroff`.
-6. At the very end of its shutdown the hosting box tells the UPS to cut the outlets after 40
-   seconds and restore them 60 seconds later, once mains is present (`nutshutdown`, shipped by
-   the NUT package). This happens even if mains came back during the shutdown, so no machine is
-   left powered off with the power on.
+     `/etc/jud/ups-shutdown.d/` (below);
+   - waits up to 120 seconds until both secondaries stop answering, then `systemctl poweroff`;
+   - at the very end of its shutdown it tells the UPS to cut the outlets after 40 seconds and
+     restore them 60 seconds later, once mains is present (`nutshutdown`, shipped by the NUT
+     package).
 7. When the outlets come back every machine starts (see Requirements). On the hosting box Docker
    restarts the `always` containers and `jud-ups-resume.service` starts everything the shutdown
    stopped, including the `unless-stopped` tunnels that Docker would leave down.
    `jud-stack-check` then verifies the stacks as after any reboot.
-
-A typical run takes about three minutes from the forced shutdown to the outlet cut. The battery
-holds this load for 40 to 100 minutes, so the 300 second wait costs about a tenth of the charge.
 
 If the hosting box is unreachable while the UPS is on battery, each secondary shuts itself down
 after 25 seconds (`DEADTIME`). If the UPS never cuts the outlets (failed command), the hosting box
@@ -56,6 +59,12 @@ reboots 75 seconds after asking, rather than staying off.
 - **Firmware on both MinisForum boxes: restore on AC power loss = Power On** (not "Last State",
   not "Off"). Without it the CI box stays off after the outlets return. Check it at the first
   real test.
+- Both secondaries are fully powered off when the outlets cycle, so the Mac Studio must start on
+  AC returning after a clean shutdown (`pmset autorestart 1`). Confirm this at the first real test;
+  if it stays off, it needs a scheduled power-on (`sudo pmset repeat wakeorpoweron ...`) or a sleep
+  instead of a shutdown.
+- Which devices are actually on the UPS's battery outlets has not been verified from software: the
+  first real test shows it (anything that stays up, or dies at once, is on the wrong outlet).
 - Mac Studio: `pmset -g | grep autorestart` is 1, auto-login is on (launchd agents need the
   session), and `/etc/sudoers.d/reboot-nopasswd` allows `/sbin/shutdown` without a password. The
   installer refuses without the sudo rule.
@@ -91,8 +100,9 @@ A new container that no plan matches is still stopped by systemd at power-off, j
   listening on the Tailscale address (restarts `nut-server` once if the address appeared late),
   both secondaries connected, no battery-replacement flag, no leftover dry-run or power-down
   flag. A problem on two consecutive runs emails through `jud-host-alert@`.
-- `jud-ups-notify.path`: emails power events (on battery, back on mains, forced shutdown, lost
-  UPS communication, battery replacement) with the host alert credentials.
+- `jud-ups-notify.path`: emails power events (on battery, secondaries shut down, back on mains,
+  restart, low battery, lost UPS communication, battery replacement) from
+  `ups-monitor@provenagents.dev` to the host alert recipient.
 - By hand:
 
 ```sh
@@ -126,25 +136,31 @@ secondaries.
 
 ## Rehearsal without shutting anything down
 
-Dry-run flags make the three shutdown commands log instead of act. The whole signalling chain
-still runs for real: timer, forced shutdown flag, both secondaries reacting.
+Dry-run flags make the three shutdown commands log instead of act. The timers and the signalling
+still run for real.
 
 ```sh
 sudo touch /etc/nut/jud-ups-dry-run        # hosting box AND CI box
 touch ~/agent-runtime/just-understanding-data/agent-scripts/state/ups-nut/dry-run   # Mac Studio
-# hosting box: fake the on-battery event exactly as upsmon raises it, then wait 300 s
-sudo -u nut env NOTIFYTYPE=ONBATT UPSNAME=eaton@localhost /usr/sbin/upssched rehearsal
-journalctl -f -t jud-ups-event -t jud-ups-shutdown
+# fake the on-battery event exactly as upsmon raises it
+sudo -u nut env NOTIFYTYPE=ONBATT UPSNAME=eaton@localhost /usr/sbin/upssched rehearsal              # hosting box
+sudo -u nut env NOTIFYTYPE=ONBATT UPSNAME=eaton@100.89.165.104:3493 /usr/sbin/upssched rehearsal    # CI box
+# 120 s later the CI box logs its dry shutdown; 140 s later the hosting box marks the secondaries
+# as shut down. Then fake mains returning on the hosting box and wait 300 s:
+sudo -u nut env NOTIFYTYPE=ONLINE UPSNAME=eaton@localhost /usr/sbin/upssched rehearsal
+journalctl -f -t jud-ups-event -t jud-ups-shutdown ; cat /var/lib/jud-ups/events/log
 ```
 
-Afterwards the forced shutdown flag is latched in `upsd` and the Linux `upsmon` processes have
-exited. Put everything back:
+In a dry run the secondaries still answer, so the restart is skipped ("every secondary answers").
+`sudo -u nut upsmon -c fsd` on the hosting box rehearses the forced shutdown itself.
+
+Afterwards the Linux `upsmon` processes that ran a dry shutdown have exited. Put everything back:
 
 ```sh
-sudo rm /etc/nut/jud-ups-dry-run && sudo systemctl restart nut-server nut-monitor   # hosting box
-sudo rm /etc/nut/jud-ups-dry-run && sudo systemctl restart nut-monitor              # CI box
-rm ~/agent-runtime/just-understanding-data/agent-scripts/state/ups-nut/dry-run      # Mac Studio (launchd restarts upsmon)
-sudo python3 /opt/jud-ci/agent-loops/ups-nut/primary/ups-check.py --report          # must print ok
+sudo rm -f /etc/nut/jud-ups-dry-run && sudo systemctl restart nut-server nut-monitor   # hosting box
+sudo rm -f /etc/nut/jud-ups-dry-run && sudo systemctl restart nut-monitor              # CI box
+rm ~/agent-runtime/just-understanding-data/agent-scripts/state/ups-nut/dry-run         # Mac Studio (launchd restarts upsmon)
+sudo python3 /opt/jud-ci/agent-loops/ups-nut/primary/ups-check.py --report             # must print ok
 ```
 
 `ups-check` reports a leftover dry-run flag as a problem, so a forgotten flag emails.
@@ -157,15 +173,17 @@ nothing unsaved is open on the Mac Studio.
 
 1. Pull the UPS's mains plug (leave everything else connected). The UPS beeps;
    `upsc eaton@localhost ups.status` shows `OB DISCHRG`.
-2. Optional short-cut test: plug back in within 5 minutes. Status returns to `OL`, nothing shuts
-   down, the event log shows `online`.
-3. Leave it unplugged. At 5 minutes the CI box and the Mac Studio go down, then the hosting box
-   (about 1 to 3 minutes later). Production keeps answering through Hetzner.
-4. About 40 seconds after the hosting box goes dark the UPS clicks its outlets off. Keep the
-   plug out for a minute to see everything really is off, then plug it back in.
-5. The outlets come back and all three machines start by themselves. If a MinisForum box stays
-   off, its firmware AC-loss setting is wrong (see Requirements): press its power button and fix
-   the setting.
+2. Optional short-cut test: plug back in within 2 minutes. Status returns to `OL`, nothing shuts
+   down.
+3. Leave it unplugged. At 2 minutes the CI box and the Mac Studio shut down. The hosting box and
+   both sites stay up; `ups.load` drops.
+4. Plug back in (after the secondaries are off). The event log shows `online`, and 5 minutes
+   later `mains-restart`: the hosting box stops its stacks and powers off (1 to 3 minutes;
+   production keeps answering through Hetzner), then the UPS clicks its outlets off for a minute
+   and back on.
+5. All three machines start by themselves. If a MinisForum box stays off, its firmware AC-loss
+   setting is wrong; if the Mac Studio stays off, see Requirements. Press the power button and
+   fix the setting.
 6. After about 3 minutes check, on the hosting box:
 
 ```sh
@@ -179,9 +197,9 @@ docker ps --format '{{.Names}}\t{{.Status}}'
    and that the CI runners are online and the Mac Studio's launchd jobs are back
    (`scripts/install-launchd-tasks.sh --audit`).
 
-Plugging back in during step 3 (after the forced shutdown started) does not abort it: the
-shutdown completes and the UPS still power-cycles the outlets, which is what brings the machines
-back.
+The low-battery path (step 5 of the sequence) is the same forced shutdown, triggered by the UPS
+at 20% instead of by mains returning. Testing it for real means draining the battery for an hour
+or more; the trigger itself is standard `upsmon` behaviour.
 
 ## Files
 
@@ -189,14 +207,14 @@ back.
 |---|---|
 | `settings.env` | Every address and timing |
 | `primary/install-primary.sh` | Renders `/etc/nut/*` and installs the units on the hosting box |
-| `primary/jud-ups-event` | `upssched` command: logs events, forces the shutdown when the timer fires |
+| `primary/jud-ups-event` | `upssched` command: logs events, restarts through the outlet cycle once mains is stable |
 | `primary/jud-ups-shutdown` | `upsmon` shutdown command: ordered stop, wait for secondaries, power off |
 | `primary/stacks.py`, `jud-ups-resume.service` | Ordered container stop and the restart after boot |
 | `primary/ups-check.py`, `jud-ups-check.*` | Health check |
 | `primary/ups-notify.py`, `jud-ups-notify.*` | Power event emails |
 | `primary/10-jud-wait-tailscale.conf` | `upsd` starts after Tailscale |
-| `secondary-linux/` | CI box installer and shutdown command |
-| `secondary-macos/` | Mac Studio installer (launchd agent `com.jud.ups-nut`), shutdown and event log scripts |
+| `secondary-linux/` | CI box installer, on-battery timer command and shutdown command |
+| `secondary-macos/` | Mac Studio installer (launchd agent `com.jud.ups-nut`), shutdown, timer and event log scripts |
 
 ## Removing it
 

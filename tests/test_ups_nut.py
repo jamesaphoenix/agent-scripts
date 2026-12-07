@@ -189,6 +189,12 @@ class Check(unittest.TestCase):
         self.assertFalse(heal)
         self.assertIn('not assigned', problems[0])
 
+    def test_secondaries_being_off_is_expected_during_a_cut_and_until_the_outlet_cycle(self):
+        alone = ['127.0.0.1']
+        self.assertEqual(([], False), self.evaluate(clients=alone, upsc=(0, {'ups.status': 'OB DISCHRG'}, '')))
+        self.assertEqual(([], False), self.evaluate(clients=alone, secondaries_off=True))
+        self.assertEqual(2, len(self.evaluate(clients=alone)[0]))
+
     def test_leftover_flags_dead_units_silent_ups_and_bad_battery_are_problems(self):
         self.assertIn('NOT shut anything down', self.evaluate(dry_run_flag=True)[0][0])
         self.assertIn('power-cycle', self.evaluate(killpower=True)[0][0])
@@ -219,12 +225,17 @@ class Configuration(unittest.TestCase):
         self.assertLess(int(SETTINGS['SECONDARY_WAIT_SECONDS']) + 90 + off, 300)
         self.assertGreater(int(SETTINGS['POWEROFF_FAILSAFE_SECONDS']),
                            int(SETTINGS['STACK_STOP_TIMEOUT_SECONDS']) + int(SETTINGS['SECONDARY_WAIT_SECONDS']))
-        self.assertGreaterEqual(int(SETTINGS['ON_BATTERY_SHUTDOWN_SECONDS']), 60)
+        self.assertGreaterEqual(int(SETTINGS['SECONDARY_ON_BATTERY_SHUTDOWN_SECONDS']), 30)
+        self.assertGreaterEqual(int(SETTINGS['MAINS_STABLE_RESTART_SECONDS']), 120, 'do not power-cycle on flapping mains')
+        self.assertGreaterEqual(int(SETTINGS['UPS_LOW_BATTERY_PERCENT']), 15, 'the hosting box needs minutes to stop its stacks')
 
     def test_installers_render_the_policy_from_the_settings(self):
         primary = (BASE / 'primary/install-primary.sh').read_text()
-        for needle in ('AT ONBATT   * START-TIMER onbatt-shutdown $ON_BATTERY_SHUTDOWN_SECONDS',
-                       'AT ONLINE   * CANCEL-TIMER onbatt-shutdown', 'offdelay = $UPS_OFF_DELAY_SECONDS',
+        self.assertNotIn('onbatt-shutdown', primary, 'the hosting box must not shut down on a timer, only at low battery')
+        for needle in ('AT ONLINE   * START-TIMER mains-restart $MAINS_STABLE_RESTART_SECONDS',
+                       'AT ONBATT   * CANCEL-TIMER mains-restart', 'lowbatt = $UPS_LOW_BATTERY_PERCENT',
+                       'AT ONBATT   * START-TIMER secondaries-down $((SECONDARY_ON_BATTERY_SHUTDOWN_SECONDS + 20))',
+                       'AT ONLINE   * CANCEL-TIMER secondaries-down', 'offdelay = $UPS_OFF_DELAY_SECONDS',
                        'ondelay = $UPS_ON_DELAY_SECONDS', 'POWEROFF_WAIT=$PRIMARY_POWERCYCLE_WAIT',
                        'SHUTDOWNCMD "/usr/local/sbin/jud-ups-shutdown"', 'LISTEN $PRIMARY_ADDRESS $PRIMARY_PORT',
                        'ALLOW_NOT_ALL_LISTENERS true', 'upsmon primary', 'upsmon secondary'):
@@ -232,6 +243,8 @@ class Configuration(unittest.TestCase):
         for path in ('secondary-linux/install-secondary.sh', 'secondary-macos/install-launchd.sh'):
             text = (BASE / path).read_text()
             self.assertIn('MONITOR $UPS_NAME@$PRIMARY_ADDRESS:$PRIMARY_PORT 1 upsmon_secondary $password secondary', text)
+            self.assertIn('AT ONBATT * START-TIMER onbatt-shutdown $SECONDARY_ON_BATTERY_SHUTDOWN_SECONDS', text)
+            self.assertIn('AT ONLINE * CANCEL-TIMER onbatt-shutdown', text)
 
     def test_no_password_is_committed_and_none_is_echoed(self):
         for path in sources():
@@ -239,10 +252,22 @@ class Configuration(unittest.TestCase):
             self.assertIsNone(re.search(r'password\s*=\s*[A-Za-z0-9]{12,}', text), path)
             self.assertIsNone(re.search(r'^\s*echo .*\$(password|UPSMON_\w+_PASSWORD)\b', text, re.M), path)
 
-    def test_the_event_script_forces_shutdown_only_when_the_timer_fires(self):
+    def test_the_primary_restarts_only_after_stable_mains_with_a_secondary_still_off(self):
         text = (BASE / 'primary/jud-ups-event').read_text()
         self.assertEqual(1, text.count('upsmon -c fsd ||'))
-        self.assertIn('if [[ "$event" == onbatt-shutdown ]]; then', text)
+        self.assertIn('if (( restart )); then', text)
+        self.assertEqual(1, text.count('restart=1'))
+        branch = text[text.index('  mains-restart)'):text.index('  lowbatt)')]
+        self.assertIn('restart=1', branch)
+        self.assertIn('if [[ ! -e "$marker" ]]; then', branch)
+        self.assertIn('if [[ -n "$down" ]]; then', branch)
+
+    def test_secondaries_shut_down_only_themselves_when_their_timer_fires(self):
+        linux = (BASE / 'secondary-linux/jud-ups-event-secondary').read_text()
+        self.assertIn('if [[ "$event" == onbatt-shutdown ]]; then', linux)
+        self.assertEqual(1, linux.count('upsmon -c fsd ||'))
+        mac = (BASE / 'secondary-macos/event.sh').read_text()
+        self.assertIn('[[ "${1:-}" == onbatt-shutdown ]] && exec "$here/shutdown.sh"', mac)
 
     def test_dry_run_never_powers_off(self):
         for path, flag in (('primary/jud-ups-shutdown', '/etc/nut/jud-ups-dry-run'),

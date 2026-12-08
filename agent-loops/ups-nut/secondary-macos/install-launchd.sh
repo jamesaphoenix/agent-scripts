@@ -77,6 +77,9 @@ AT ONLINE * CANCEL-TIMER onbatt-shutdown
 CONF
 chmod 600 "$STATE/etc/upssched.conf"
 rm -f "$STATE/run/upssched.pipe" "$STATE/run/upssched.lock"
+for log in "$STATE/launchd.out.log" "$STATE/launchd.err.log"; do
+  [[ -f "$log" && "$(wc -c < "$log")" -gt 5242880 ]] && : > "$log"
+done
 
 python3 - "$UPSMON" "$STATE" <<'PY'
 import os

@@ -24,7 +24,7 @@ SETTINGS = Path('/etc/nut/jud-ups.env')
 STATE = Path('/var/lib/jud-ups/check.json')
 DRY_RUN_FLAG = Path('/etc/nut/jud-ups-dry-run')
 KILLPOWER = Path('/etc/killpower')
-SECONDARIES_OFF = Path('/var/lib/jud-ups/events/secondaries-shutdown')
+SECONDARIES_OFF = Path('/run/nut/jud-ups-secondaries-shutdown')
 
 
 def settings(text):

@@ -38,7 +38,7 @@ if (( dry )); then
   exit 0
 fi
 
-rm -f /var/lib/jud-ups/events/secondaries-shutdown
+rm -f /run/nut/jud-ups-secondaries-shutdown /run/nut/jud-ups-onbatt-since /var/lib/jud-ups/events/secondaries-shutdown
 log "forced shutdown: stopping stacks, then waiting up to ${SECONDARY_WAIT_SECONDS}s for [$SECONDARIES]"
 # Failsafe: whatever happens below, the box powers off.
 systemd-run --quiet --collect --unit=jud-ups-poweroff-failsafe --on-active="$POWEROFF_FAILSAFE_SECONDS" \

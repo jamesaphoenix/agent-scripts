@@ -13,8 +13,10 @@ import re
 import socket
 import subprocess
 import sys
+import time
 import urllib.error
 import urllib.request
+from pathlib import Path
 
 # Internal infra mail goes out from provenagents.dev, never from a product domain.
 KEY_REF = 'op://api-keys/Resend/api_key'
@@ -70,16 +72,51 @@ def send(unit, host, day, recipient, sender, token, *, opener=urllib.request.url
     return {'status': 'accepted', 'provider_id': result['id']}
 
 
-def main():
-    day = datetime.datetime.now(datetime.timezone.utc).date().isoformat()
-    recipient = os.environ.get('JUD_ALERT_RECIPIENT', '')
-    payload(sys.argv[1], socket.gethostname(), day, recipient)   # validate before spending op reads
-    print(json.dumps(send(sys.argv[1], socket.gethostname(), day, recipient, SENDER, read(KEY_REF))))
+SENT_RETENTION_SECONDS = 7 * 86400
+
+
+def sent_marker(state_dir, key):
+    return Path(state_dir) / 'sent' / key
+
+
+def record_sent(state_dir, key, result, *, now=None):
+    now = time.time() if now is None else now
+    sent_dir = Path(state_dir) / 'sent'
+    sent_dir.mkdir(parents=True, exist_ok=True)
+    tmp = sent_dir / (key + '.tmp')
+    tmp.write_text(json.dumps(result))
+    os.replace(tmp, sent_dir / key)
+    for entry in sent_dir.iterdir():
+        try:
+            if entry.is_file() and now - entry.stat().st_mtime > SENT_RETENTION_SECONDS:
+                entry.unlink()
+        except OSError:
+            pass
+
+
+def main(argv=None, *, state_dir=None, host=None, day=None, recipient=None, reader=read, sender=send):
+    args = sys.argv[1:] if argv is None else argv
+    unit = args[0]
+    host = socket.gethostname() if host is None else host
+    day = datetime.datetime.now(datetime.timezone.utc).date().isoformat() if day is None else day
+    recipient = os.environ.get('JUD_ALERT_RECIPIENT', '') if recipient is None else recipient
+    key, _ = payload(unit, host, day, recipient)   # validate before spending op reads
+    cache_dir = Path(state_dir or os.environ.get('STATE_DIRECTORY', '/var/lib/jud-host-alert'))
+    if sent_marker(cache_dir, key).exists():
+        print(json.dumps({'status': 'already_sent', 'key': key}))
+        return 0
+    result = sender(unit, host, day, recipient, SENDER, reader(KEY_REF))
+    try:
+        record_sent(cache_dir, key, result)
+    except OSError:
+        pass
+    print(json.dumps(result))
+    return 0
 
 
 if __name__ == '__main__':
     try:
-        main()
+        sys.exit(main())
     except (RuntimeError, ValueError, IndexError) as error:
         print(str(error), file=sys.stderr)
         sys.exit(1)

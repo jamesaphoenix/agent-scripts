@@ -52,24 +52,27 @@ Mac Studio and the CI box early, keep the hosting box up as long as the battery 
 
 If the hosting box is unreachable while the UPS is on battery, each secondary shuts itself down
 after 25 seconds (`DEADTIME`). If the UPS never cuts the outlets (failed command), the hosting box
-reboots 75 seconds after asking, rather than staying off.
+reboots 65 seconds after asking, rather than staying off.
 
 ## Requirements outside this repository
 
 - **Firmware on both MinisForum boxes: restore on AC power loss = Power On** (not "Last State",
   not "Off"). Without it the CI box stays off after the outlets return. Check it at the first
   real test.
-- Both secondaries are fully powered off when the outlets cycle, so the Mac Studio must start on
-  AC returning after a clean shutdown (`pmset autorestart 1`). Confirm this at the first real test;
-  if it stays off, it needs a scheduled power-on (`sudo pmset repeat wakeorpoweron ...`) or a sleep
-  instead of a shutdown.
+- Both secondaries are fully powered off when the outlets cycle: under the 120s early-shed policy
+  the Mac Studio's 5-minute `-u` UPS-mode halt window always expires before the outlet cut (even if
+  mains returns immediately, `MAINS_STABLE_RESTART_SECONDS` is 300s). Confirm at the first real
+  test whether the Mac Studio auto-boots on AC return after a clean power-off (`pmset autorestart 1`);
+  if it stays off, it needs a scheduled power-on (`sudo pmset repeat wakeorpoweron ...`) or to wait
+  for the primary's forced shutdown instead of early-shedding.
 - Which devices are actually on the UPS's battery outlets has not been verified from software: the
   first real test shows it (anything that stays up, or dies at once, is on the wrong outlet).
 - Mac Studio: `pmset -g | grep autorestart` is 1, auto-login is on (launchd agents need the
   session), and `/etc/sudoers.d/reboot-nopasswd` allows `/sbin/shutdown` without a password. The
   installer refuses without the sudo rule.
-- The three machines and the network switch between them must be on the UPS's **battery**
-  outlets. If the switch loses power at the cut, the secondaries never hear the forced shutdown.
+- The three machines and the network switch (plus the Wi-Fi AP/router if any machine uses Wi-Fi
+  instead of wired Ethernet) must be on the UPS's **battery** outlets. If the network path between
+  them loses power at the cut, the secondaries never hear `ONBATT` or `FSD`.
 - Clients talk to `upsd` over Tailscale (direct LAN path between the three machines). An
   established path keeps working without the internet.
 
@@ -101,8 +104,9 @@ A new container that no plan matches is still stopped by systemd at power-off, j
   both secondaries connected, no battery-replacement flag, no leftover dry-run or power-down
   flag. A problem on two consecutive runs emails through `jud-host-alert@`.
 - `jud-ups-notify.path`: emails power events (on battery, secondaries shut down, back on mains,
-  restart, low battery, lost UPS communication, battery replacement) from
-  `ups-monitor@provenagents.dev` to the host alert recipient.
+  restart, low battery, lost UPS communication after 2 minutes with a 30 minute cooldown, battery
+  replacement) from `ups-monitor@provenagents.dev` to the host alert recipient. Repeated `nocomm`
+  events are logged only so an unplugged USB cable does not spam mail or burn the 1Password quota.
 - By hand:
 
 ```sh

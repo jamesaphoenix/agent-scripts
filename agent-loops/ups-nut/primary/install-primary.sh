@@ -15,7 +15,7 @@ target=/opt/jud-ci/agent-loops/ups-nut
 # shellcheck disable=SC1091
 . "$here/settings.env"
 (( UPS_ON_DELAY_SECONDS > UPS_OFF_DELAY_SECONDS )) || { echo 'UPS_ON_DELAY_SECONDS must exceed UPS_OFF_DELAY_SECONDS' >&2; exit 1; }
-(( PRIMARY_POWERCYCLE_WAIT > UPS_OFF_DELAY_SECONDS + 15 && PRIMARY_POWERCYCLE_WAIT < 85 )) || { echo 'PRIMARY_POWERCYCLE_WAIT must be above UPS_OFF_DELAY_SECONDS + 15 and below 85' >&2; exit 1; }
+(( PRIMARY_POWERCYCLE_WAIT > UPS_OFF_DELAY_SECONDS + 15 && PRIMARY_POWERCYCLE_WAIT < 75 )) || { echo 'PRIMARY_POWERCYCLE_WAIT must be above UPS_OFF_DELAY_SECONDS + 15 and below 75' >&2; exit 1; }
 
 # 1. Packages.
 if ! dpkg -s nut-server nut-client >/dev/null 2>&1; then
@@ -30,7 +30,7 @@ install -d -m 700 /var/lib/jud-ups
 chmod 711 /var/lib/jud-ups   # nut traverses it to reach events/
 install -d -m 750 -o nut -g nut /var/lib/jud-ups/events
 install -m 644 "$here/settings.env" /etc/nut/jud-ups.env
-rm -f /etc/jud/ups-nut.env /etc/jud/ups-dry-run   # earlier locations, unreadable for the nut user
+rm -f /etc/jud/ups-nut.env /etc/jud/ups-dry-run /var/lib/jud-ups/events/secondaries-shutdown   # earlier locations
 install -m 644 "$here/settings.env" "$here/README.md" "$target/"
 install -m 755 "$here/primary/stacks.py" "$here/primary/ups-check.py" "$here/primary/ups-notify.py" "$target/primary/"
 install -m 755 "$here/primary/jud-ups-shutdown" "$here/primary/jud-ups-event" /usr/local/sbin/
@@ -174,7 +174,7 @@ if (( changed )) || (( ! all_active )); then
   systemctl reset-failed nut-server.service nut-monitor.service 2>/dev/null || true
   systemctl restart nut-driver-enumerator.service
   sleep 2
-  systemctl restart "nut-driver@$UPS_NAME.service"
+  systemctl restart "nut-driver@$UPS_NAME.service" || true
   systemctl restart nut-server.service
   systemctl restart nut-monitor.service
 fi

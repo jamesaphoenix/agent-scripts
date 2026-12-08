@@ -8,16 +8,26 @@
 # Everything is logged to the journal (tag jud-ups-event) and to /var/lib/jud-ups/events/log;
 # events worth an email are handed to the root notifier through events/pending.
 set -u
-export PATH=/usr/sbin:/usr/bin:/sbin:/bin
+export PATH="${JUD_UPS_BIN_DIR:+${JUD_UPS_BIN_DIR}:}/usr/sbin:/usr/bin:/sbin:/bin"
 event="${1:-unknown}"
-dir=/var/lib/jud-ups/events
-marker="$dir/secondaries-shutdown"
-# shellcheck disable=SC1091
-[[ -r /etc/nut/jud-ups.env ]] && . /etc/nut/jud-ups.env
+dir="${JUD_UPS_EVENTS_DIR:-/var/lib/jud-ups/events}"
+run_dir="${JUD_UPS_RUN_DIR:-/run/nut}"
+marker="$run_dir/jud-ups-secondaries-shutdown"
+onbatt_since="$run_dir/jud-ups-onbatt-since"
+commbad_mailed="$run_dir/jud-ups-commbad-mailed"
+env_file="${JUD_UPS_ENV_FILE:-/etc/nut/jud-ups.env}"
+dry_flag="${JUD_UPS_DRY_RUN_FLAG:-/etc/nut/jud-ups-dry-run}"
+# shellcheck disable=SC1090
+[[ -r "$env_file" ]] && . "$env_file"
 grace="${SECONDARY_ON_BATTERY_SHUTDOWN_SECONDS:-120}"
 stable="${MAINS_STABLE_RESTART_SECONDS:-300}"
 low="${UPS_LOW_BATTERY_PERCENT:-20}"
-dry=''; [[ -e /etc/nut/jud-ups-dry-run ]] && dry=' (DRY RUN flag is set)'
+# Margin before `grace` to cover POLLFREQ skew between the primary and secondaries: if mains
+# returns inside [grace - 15, grace + 20], a secondary may already have started shutting down.
+skew_margin=15
+commbad_cooldown=1800
+now="${JUD_UPS_NOW:-$(date +%s)}"
+dry=''; [[ -e "$dry_flag" ]] && dry=' (DRY RUN flag is set)'
 restart=0
 
 secondaries_down() {  # names of secondaries that do not answer
@@ -29,12 +39,22 @@ secondaries_down() {  # names of secondaries that do not answer
 }
 
 case "$event" in
-  onbatt)   message="UPS on battery: mains power lost. The Mac Studio and CI box shut down after ${grace}s; the hosting box runs until the battery reaches ${low}%"; mail=1 ;;
+  onbatt)   if [[ -d "$run_dir" && -w "$run_dir" ]]; then printf '%s\n' "$now" > "$onbatt_since"; fi
+            message="UPS on battery: mains power lost. The Mac Studio and CI box shut down after ${grace}s; the hosting box runs until the battery reaches ${low}%"; mail=1 ;;
   secondaries-down)
-            : > "$marker"
+            if [[ -d "$run_dir" && -w "$run_dir" ]]; then : > "$marker"; fi
             message="On battery for over ${grace}s: the Mac Studio and CI box have shut down. The hosting box stays up"; mail=1 ;;
-  online)   if [[ -e "$marker" ]]; then
-              message="UPS back on mains power. If it holds for ${stable}s the hosting box restarts through the UPS outlet cycle to switch the Mac Studio and CI box back on"
+  online)   elapsed=0
+            if [[ -r "$onbatt_since" ]]; then
+              started="$(head -n 1 "$onbatt_since" 2>/dev/null || echo 0)"
+              [[ "$started" =~ ^[0-9]+$ ]] && elapsed=$(( now - started ))
+              rm -f "$onbatt_since"
+            fi
+            if (( elapsed >= grace - skew_margin )) && [[ -d "$run_dir" && -w "$run_dir" ]]; then
+              : > "$marker"
+            fi
+            if [[ -e "$marker" ]]; then
+              message="UPS back on mains power. If it holds for ${stable}s the hosting box restarts through the UPS outlet cycle if any secondary shut down"
             else
               message='UPS back on mains power before anything shut down'
             fi; mail=1 ;;
@@ -53,9 +73,18 @@ case "$event" in
   lowbatt)  message="UPS battery is low (${low}%): the hosting box shuts down now and the UPS cuts its outlets"; mail=1 ;;
   fsd)      message='Forced shutdown is in progress'; mail=0 ;;
   shutdown) message='This machine is shutting down on UPS request'; mail=0 ;;
-  commbad)  message='Lost communication with the UPS for 2 minutes (USB cable, driver or upsd)'; mail=1 ;;
+  commbad)  message='Lost communication with the UPS for 2 minutes (USB cable, driver or upsd)'
+            mail=1
+            if [[ -r "$commbad_mailed" ]]; then
+              last_mailed="$(head -n 1 "$commbad_mailed" 2>/dev/null || echo 0)"
+              [[ "$last_mailed" =~ ^[0-9]+$ ]] && (( now - last_mailed < commbad_cooldown )) && mail=0
+            fi
+            if (( mail )) && [[ -d "$run_dir" && -w "$run_dir" ]]; then printf '%s\n' "$now" > "$commbad_mailed"; fi ;;
   commok)   message='Communication with the UPS is back'; mail=0 ;;
-  nocomm)   message='The UPS has been unreachable for 5 minutes'; mail=1 ;;
+  # upsmon fires NOCOMM on the first failed poll after startup and every NOCOMMWARNTIME (300s)
+  # forever. commbad (debounced 2 min) and jud-ups-check already alert; keep nocomm log-only so a
+  # disconnected USB cable does not spam mail or burn the shared 1Password rate limit.
+  nocomm)   message='The UPS is still unreachable (USB cable, driver or upsd)'; mail=0 ;;
   replbatt) message='The UPS reports that its battery needs replacing'; mail=1 ;;
   *)        message="Unhandled UPS event: $event"; mail=0 ;;
 esac

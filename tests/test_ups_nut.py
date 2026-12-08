@@ -220,8 +220,9 @@ class Configuration(unittest.TestCase):
         wait = int(SETTINGS['PRIMARY_POWERCYCLE_WAIT'])
         self.assertGreaterEqual(on - off, 30, 'outlets must stay dead long enough for every machine to see AC loss')
         self.assertGreater(wait, off + 15, 'the reboot fallback must not fire before the outlet cut')
-        self.assertLess(wait, 85, 'systemd kills final-stage hooks after 90 seconds')
-        # The Mac halts in UPS mode and keeps power for 300 s. The usual sequence must end before that.
+        self.assertLess(wait, 75, 'leave at least 15s for upsdrvctl retries inside systemd 90s final stage')
+        # On the FSD path (when the Mac is still up at low battery or manual FSD), it halts in UPS
+        # mode and keeps power for 300 s. The primary's shutdown sequence must finish inside that.
         self.assertLess(int(SETTINGS['SECONDARY_WAIT_SECONDS']) + 90 + off, 300)
         self.assertGreater(int(SETTINGS['POWEROFF_FAILSAFE_SECONDS']),
                            int(SETTINGS['STACK_STOP_TIMEOUT_SECONDS']) + int(SETTINGS['SECONDARY_WAIT_SECONDS']))
@@ -288,6 +289,74 @@ class Configuration(unittest.TestCase):
         task = next(t for t in registry['tasks'] if t.get('id') == 'ups-nut')
         self.assertEqual(('mac-studio', 'com.jud.ups-nut', True), (task['machine'], task['launchdLabel'], task['enabled']))
         self.assertIn('com.jud.ups-nut', (BASE / 'secondary-macos/install-launchd.sh').read_text())
+
+
+class EventScript(unittest.TestCase):
+    script = BASE / 'primary/jud-ups-event'
+
+    def run_event(self, event, tmp, *, now, ping_rc=0):
+        tmp = Path(tmp)
+        events = tmp / 'events'
+        run_dir = tmp / 'run'
+        bin_dir = tmp / 'bin'
+        events.mkdir(exist_ok=True)
+        run_dir.mkdir(exist_ok=True)
+        bin_dir.mkdir(exist_ok=True)
+        (bin_dir / 'logger').write_text('#!/bin/sh\nexit 0\n')
+        (bin_dir / 'ping').write_text('#!/bin/sh\nexit %d\n' % ping_rc)
+        fsd_log = tmp / 'fsd.log'
+        (bin_dir / 'upsmon').write_text('#!/bin/sh\necho "$*" >> "%s"\n' % fsd_log)
+        for name in ('logger', 'ping', 'upsmon'):
+            (bin_dir / name).chmod(0o755)
+        env = {
+            'PATH': '/usr/bin:/bin',
+            'JUD_UPS_BIN_DIR': str(bin_dir),
+            'JUD_UPS_EVENTS_DIR': str(events),
+            'JUD_UPS_RUN_DIR': str(run_dir),
+            'JUD_UPS_ENV_FILE': str(BASE / 'settings.env'),
+            'JUD_UPS_DRY_RUN_FLAG': str(tmp / 'dry-run'),
+            'JUD_UPS_NOW': str(now),
+        }
+        res = subprocess.run(['bash', str(self.script), event], env=env, capture_output=True, text=True)
+        self.assertEqual(0, res.returncode, res.stderr)
+        pending = (events / 'pending').read_text() if (events / 'pending').exists() else ''
+        fsd = fsd_log.read_text() if fsd_log.exists() else ''
+        return pending, fsd, run_dir
+
+    def test_short_outage_does_not_mark_secondaries_or_restart(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            self.run_event('onbatt', tmp, now=1000)
+            self.run_event('online', tmp, now=1060)
+            _, fsd, run_dir = self.run_event('mains-restart', tmp, now=1360, ping_rc=1)
+            self.assertFalse((run_dir / 'jud-ups-secondaries-shutdown').exists())
+            self.assertEqual('', fsd)
+
+    def test_race_window_between_120s_and_140s_still_restarts_down_secondaries(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            self.run_event('onbatt', tmp, now=1000)
+            # Mains returns at 125s: secondaries already shut down at 120s, before 140s timer fired.
+            _, _, run_dir = self.run_event('online', tmp, now=1125)
+            self.assertTrue((run_dir / 'jud-ups-secondaries-shutdown').exists())
+            _, fsd, _ = self.run_event('mains-restart', tmp, now=1425, ping_rc=1)
+            self.assertIn('-c fsd', fsd)
+
+    def test_borderline_outage_where_secondaries_stayed_up_does_not_restart(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            self.run_event('onbatt', tmp, now=1000)
+            self.run_event('online', tmp, now=1110)
+            _, fsd, _ = self.run_event('mains-restart', tmp, now=1410, ping_rc=0)
+            self.assertEqual('', fsd)
+
+    def test_nocomm_never_emails_and_commbad_respects_cooldown(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            pending, _, _ = self.run_event('nocomm', tmp, now=1000)
+            self.assertEqual('', pending)
+            pending, _, _ = self.run_event('commbad', tmp, now=1120)
+            self.assertEqual(1, len(pending.splitlines()))
+            pending, _, _ = self.run_event('commbad', tmp, now=1500)
+            self.assertEqual(1, len(pending.splitlines()), 'second commbad inside 30 min cooldown must not mail')
+            pending, _, _ = self.run_event('commbad', tmp, now=3000)
+            self.assertEqual(2, len(pending.splitlines()), 'commbad after cooldown may mail again')
 
 
 if __name__ == '__main__':

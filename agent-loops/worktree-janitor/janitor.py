@@ -289,8 +289,16 @@ def remove_worktree(repo: dict[str, Any], repo_path: Path, wt: dict[str, Any], d
     path = Path(wt["path"])
     name = path.name
     remove_cmd = repo.get("removeCommand")
-    # The repo's own script only knows <root>/.worktrees/<name>; use it there, else generic.
-    use_repo_script = bool(remove_cmd) and path.parent == repo_path / ".worktrees" and "/" not in name
+    # Use the repo's own remove script for standard .worktrees/, .claude/worktrees/, and T3 worktrees
+    # so per-worktree Postgres schemas and port reservations are cleaned up; fall back to generic git
+    # removal if the script declines or fails.
+    t3_worktrees_parent = Path(os.environ.get("T3CODE_HOME", str(Path.home() / ".t3"))) / "worktrees" / repo_path.name
+    managed_parents = {
+        repo_path / ".worktrees",
+        repo_path / ".claude" / "worktrees",
+        t3_worktrees_parent,
+    }
+    use_repo_script = bool(remove_cmd) and path.parent in managed_parents and "/" not in name
     if dry_run:
         return True
     if use_repo_script:
@@ -406,9 +414,9 @@ def main() -> int:
                 log(f"[{repo['id']}] pruned dangling worktree record {path.name}")
                 continue
             name = str(path.relative_to(repo_path.parent)) if path.is_relative_to(repo_path.parent) else path.name
-            for prefix in ("/.worktrees/", "/worktrees/", "/.claude/worktrees/"):
+            for prefix in ("/.worktrees/", "/worktrees/", "/.claude/worktrees/", "/.t3/worktrees/"):
                 name = name.split(prefix)[-1]
-            for prefix in (".worktrees/", "worktrees/", ".claude/worktrees/"):
+            for prefix in (".worktrees/", "worktrees/", ".claude/worktrees/", ".t3/worktrees/"):
                 name = name.removeprefix(prefix)
             all_worktrees[str(path)] = (repo["id"], name)
             last, dirty_n, dirty = worktree_activity(repo_path, path, wt["branch"])

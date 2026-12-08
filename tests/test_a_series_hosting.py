@@ -110,6 +110,30 @@ class Alert(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.mod.payload('jud-disk-check.service', 'host', '2026-11-29', '')
 
+    def test_deduplicates_locally_before_calling_op_read(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            reads, sends = [], []
+            def fake_read(ref):
+                reads.append(ref)
+                return 'tok'
+            def fake_send(unit, host, day, recipient, sender, token):
+                sends.append((unit, day))
+                return {'status': 'accepted', 'provider_id': 'id-1'}
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                self.assertEqual(0, self.mod.main(['jud-ups-check.service'], state_dir=tmp, host='hosting',
+                                                  day='2026-12-08', recipient='ops@example.com',
+                                                  reader=fake_read, sender=fake_send))
+                self.assertEqual(0, self.mod.main(['jud-ups-check.service'], state_dir=tmp, host='hosting',
+                                                  day='2026-12-08', recipient='ops@example.com',
+                                                  reader=fake_read, sender=fake_send))
+                self.assertEqual(0, self.mod.main(['jud-ups-check.service'], state_dir=tmp, host='hosting',
+                                                  day='2026-12-09', recipient='ops@example.com',
+                                                  reader=fake_read, sender=fake_send))
+            self.assertEqual(2, len(reads), 'same-day repeat must not burn an op read')
+            self.assertEqual([('jud-ups-check.service', '2026-12-08'), ('jud-ups-check.service', '2026-12-09')], sends)
+            self.assertIn('"status": "already_sent"', out.getvalue())
+
 
 class Units(unittest.TestCase):
     def test_every_job_alerts_on_failure_through_the_host_alert_unit(self):

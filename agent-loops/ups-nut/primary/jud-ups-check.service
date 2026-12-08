@@ -1,0 +1,10 @@
+[Unit]
+Description=Check the UPS chain: driver, upsd, upsmon and connected secondaries
+After=nut-server.service nut-monitor.service
+OnFailure=jud-host-alert@%n.service
+
+[Service]
+Type=oneshot
+User=root
+ExecStart=/usr/bin/python3 /opt/jud-ci/agent-loops/ups-nut/primary/ups-check.py
+TimeoutStartSec=3min

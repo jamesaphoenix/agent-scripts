@@ -1,0 +1,13 @@
+#!/usr/bin/env bash
+# upssched CMDSCRIPT on a Linux secondary (the CI box). Runs as the unprivileged `nut` user.
+# When the on-battery timer fires it asks the local upsmon for a shutdown: on a secondary
+# `upsmon -c fsd` shuts down this machine only (through SHUTDOWNCMD, as root) and tells no one else.
+set -u
+export PATH=/usr/sbin:/usr/bin:/sbin:/bin
+event="${1:-unknown}"
+logger -t jud-ups-event -- "$event"
+if [[ "$event" == onbatt-shutdown ]]; then
+  logger -t jud-ups-event -- 'on battery past the grace period: shutting this machine down to save the battery for the hosting box'
+  upsmon -c fsd || logger -t jud-ups-event -- 'ERROR: upsmon -c fsd failed'
+fi
+exit 0

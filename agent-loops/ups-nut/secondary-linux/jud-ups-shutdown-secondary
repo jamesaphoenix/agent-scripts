@@ -1,0 +1,16 @@
+#!/usr/bin/env bash
+# upsmon SHUTDOWNCMD on a Linux secondary (the CI box). Runs as root when the primary announces a
+# forced shutdown, or when the UPS was on battery and the primary stopped answering.
+# A plain, clean power-off: systemd stops the runners and Docker on the way down. The box starts
+# again when the UPS restores the outlets, which needs the firmware set to power on after AC loss.
+# Dry run: the flag file /etc/nut/jud-ups-dry-run makes it log only.
+set -u
+export PATH=/usr/sbin:/usr/bin:/sbin:/bin
+log() { logger -t jud-ups-shutdown -- "$*" 2>/dev/null; echo "jud-ups-shutdown: $*"; }
+if [[ -e /etc/nut/jud-ups-dry-run ]]; then
+  log 'DRY RUN: would power off now on UPS request. Restart nut-monitor afterwards.'
+  exit 0
+fi
+log 'forced shutdown on UPS request: powering off'
+sync
+/usr/bin/systemctl poweroff || /sbin/shutdown -h now

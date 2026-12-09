@@ -1,0 +1,18 @@
+{
+  "version": 1,
+  "machines": {
+    "macbook-pro": {
+      "name": "MacBook Pro",
+      "user": "jamesaphoenix",
+      "tailscale": "macbook-pro",
+      "role": "Dev laptop and workflow authoring/testing"
+    },
+    "mac-studio": {
+      "name": "Mac Studio",
+      "user": "jamesphoenix",
+      "tailscale": "jamess-mac-studio",
+      "role": "Always-on headless runtime host"
+    }
+  },
+  "workflows": {}
+}

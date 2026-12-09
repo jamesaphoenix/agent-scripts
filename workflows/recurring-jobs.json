@@ -1,0 +1,14 @@
+{
+  "version": 1,
+  "runners": [
+    "grokbot",
+    "t3-task",
+    "t3-workflow"
+  ],
+  "hosts": [
+    "macbook-pro",
+    "mac-studio",
+    "grokbot-cloud"
+  ],
+  "jobs": {}
+}

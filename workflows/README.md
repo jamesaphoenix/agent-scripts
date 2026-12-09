@@ -1,42 +1,69 @@
-# Centralized T3 Code Workflows
+# Centralized T3 Code Workflows & Recurring AI Jobs
 
-`agent-scripts/workflows/` is the **single source of truth** for durable T3 Code workflow files (`*.ts`, `*.mts`, `*.js`, `*.mjs`), and `registry.json` enforces **single-machine ownership** so a workflow is never enabled on both the MacBook Pro and Mac Studio at the same time.
+`agent-scripts/workflows/` is the **single source of truth** for:
+1. **Durable T3 Code workflow files** (`*.ts`, `*.mts`, `*.js`, `*.mjs`) and their single-machine ownership in `registry.json`.
+2. **All recurring AI jobs** across `grokbot`, `t3-task`, and `t3-workflow` in `recurring-jobs.json` (plus long prompts in `prompts/<job-id>.md` and the generated overview in `RECURRING-JOBS.md`).
 
-## Why single-machine ownership matters
+Keeping every recurring job's **prompt, model, recommended connectors, schedule, runner, and single active machine** in git prevents double-firing across machines and makes moving a job between `grokbot`, `t3-task`, and `t3-workflow` effortless with zero vendor lock-in.
 
-Each T3 Code server loads every workflow file in its own `~/.t3/workflows/` directory. If the same scheduled or triggered workflow lives in `~/.t3/workflows/` on both `macbook-pro` and `mac-studio`, it fires twice (duplicate PRs, duplicate messages, double API spend).
+## Files
 
-`sync-workflows.py`:
-- Copies assigned workflows **atomically** (never symlinks into `~/Desktop`, avoiding macOS TCC prompts under Mac Studio's LaunchAgent).
-- Automatically **removes** any workflow from a machine when its `"machine"` owner changes or `"enabled"` becomes `false`.
-- Fails `--audit` if a workflow exists on more than one machine, is unregistered, has hardcoded `/Users/jamesaphoenix` or `/Users/jamesphoenix` paths, or contains inline secrets / `ANTHROPIC_API_KEY`.
+| File | Purpose |
+|---|---|
+| `registry.json` | Maps each durable T3 workflow file (`*.ts`) to exactly one machine (`macbook-pro` or `mac-studio`) |
+| `recurring-jobs.json` | Manual registry of every recurring `grokbot`, `t3-task`, and `t3-workflow` job (prompt/promptFile, model, connectors, schedule, runner, host) |
+| `prompts/<job-id>.md` | Portable Markdown prompts referenced via `"promptFile"` in `recurring-jobs.json` |
+| `RECURRING-JOBS.md` | Auto-generated summary table (`./sync-workflows.py --sync-table`) |
+| `sync-workflows.py` | Validates both registries, atomically copies T3 workflow code into `~/.t3/workflows/`, audits both Macs over SSH, and handles migrations |
 
-## Lifecycle: author locally, promote to Mac Studio
+## Example `recurring-jobs.json` entry
 
-1. Add `<name>.ts` in `agent-scripts/workflows/` (use `os.homedir()` / `process.env.HOME`, never hardcoded user paths).
-2. Register it in `registry.json` with `"machine": "macbook-pro"`, `"enabled": true`, `"trigger"`, `"schedule"`, `"project"`, and `"purpose"`.
-3. Sync locally and test on MacBook Pro:
+```json
+{
+  "octospark-morning-sentry-triage": {
+    "runner": "grokbot",
+    "machine": "grokbot-cloud",
+    "enabled": true,
+    "schedule": "0 8 * * 1-5 Europe/London",
+    "project": "octospark",
+    "model": "claude-sonnet-5-5",
+    "fallbackModel": "gpt-6-luna",
+    "connectors": ["sentry-cli", "github", "grokbot-gateway"],
+    "promptFile": "prompts/octospark-morning-sentry-triage.md",
+    "delegatesTo": "t3-code",
+    "delivery": "grokbot-chat",
+    "purpose": "Triage overnight Sentry errors and delegate fixes to T3 Code"
+  }
+}
+```
+
+## Lifecycle: create, promote, or migrate off Grokbot <-> T3
+
+1. **When creating any Grokbot recurring task, T3 scheduled task, or T3 workflow:**
+   - Record it in `recurring-jobs.json` (put multi-line prompts in `prompts/<job-id>.md`) with its `runner` (`grokbot` | `t3-task` | `t3-workflow`), single `machine`, `schedule` (with timezone), `model`, `connectors`, and `purpose`.
+   - If it also has durable T3 workflow code (`<name>.ts`), register the file in `registry.json` and link `"workflowFile": "<name>.ts"`.
+   - Regenerate the table, validate, commit, and push:
+     ```bash
+     ./workflows/sync-workflows.py --sync-table
+     ./workflows/sync-workflows.py --apply --fleet
+     ./workflows/sync-workflows.py --audit --fleet
+     ```
+2. **When moving a job between runners (`grokbot` <-> `t3-task` <-> `t3-workflow`) or machines (`macbook-pro` -> `mac-studio`):**
    ```bash
-   ./workflows/sync-workflows.py --apply
-   t3 workflow start <name> --key test-1
-   ```
-4. Promote to Mac Studio once verified:
-   ```bash
-   ./workflows/sync-workflows.py --set-owner <name>.ts mac-studio
+   ./workflows/sync-workflows.py --migrate-job <job-id> --runner t3-workflow --job-machine mac-studio
+   ./workflows/sync-workflows.py --set-owner <name>.ts mac-studio   # if durable workflow file
    ./workflows/sync-workflows.py --apply --fleet
    ./workflows/sync-workflows.py --audit --fleet
    ```
-5. Disable any corresponding T3 Schedule or Grokbot schedule targeting `macbook-pro`, and enable it on `mac-studio`.
-6. Commit and push `agent-scripts`.
+   Disable the schedule on the old runner/machine first, enable it on the new one using the exact saved prompt, model, and connectors, then commit and push `agent-scripts`.
 
 ## Commands
 
 ```bash
-./workflows/sync-workflows.py --dry-run            # preview local changes
-./workflows/sync-workflows.py --apply              # sync this machine's ~/.t3/workflows/
-./workflows/sync-workflows.py --apply --fleet      # sync both MacBook Pro and Mac Studio over SSH
-./workflows/sync-workflows.py --audit              # verify this machine matches registry.json
-./workflows/sync-workflows.py --audit --fleet      # verify both Macs and prove zero duplicate workflows
-./workflows/sync-workflows.py --set-owner foo.ts mac-studio
-./workflows/sync-workflows.py --disable foo.ts
+./workflows/sync-workflows.py --list-jobs          # show every recurring job, runner, host, model, connectors
+./workflows/sync-workflows.py --sync-table         # regenerate RECURRING-JOBS.md
+./workflows/sync-workflows.py --dry-run --fleet    # preview T3 workflow sync across both Macs
+./workflows/sync-workflows.py --apply --fleet      # atomically sync ~/.t3/workflows/ on both Macs
+./workflows/sync-workflows.py --audit --fleet      # validate both registries + prove zero duplicate workflows
+./workflows/sync-workflows.py --migrate-job <id> --runner t3-task --job-machine mac-studio
 ```

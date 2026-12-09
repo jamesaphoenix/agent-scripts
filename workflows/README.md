@@ -2,16 +2,16 @@
 
 `agent-scripts/workflows/` is the **single source of truth** for:
 1. **Durable T3 Code workflow files** (`*.ts`, `*.mts`, `*.js`, `*.mjs`) and their single-machine ownership in `registry.json`.
-2. **All recurring AI jobs** across `grokbot`, `t3-task`, and `t3-workflow` in `recurring-jobs.json` (plus long prompts in `prompts/<job-id>.md` and the generated overview in `RECURRING-JOBS.md`).
+2. **All recurring AI jobs** across `grokbot`, `t3-task`, `t3-workflow`, and `cron` (launchd/crontab/systemd) in `recurring-jobs.json` (plus long prompts in `prompts/<job-id>.md` and the generated overview in `RECURRING-JOBS.md`).
 
-Keeping every recurring job's **prompt, model, recommended connectors, schedule, runner, and single active machine** in git prevents double-firing across machines and makes moving a job between `grokbot`, `t3-task`, and `t3-workflow` effortless with zero vendor lock-in.
+Keeping every recurring job's **prompt, model, recommended connectors, schedule, runner, and single active machine** in git prevents double-firing across machines and makes moving a job between `grokbot`, `t3-task`, `t3-workflow`, and `cron` effortless with zero vendor lock-in.
 
 ## Files
 
 | File | Purpose |
 |---|---|
 | `registry.json` | Maps each durable T3 workflow file (`*.ts`) to exactly one machine (`macbook-pro` or `mac-studio`) |
-| `recurring-jobs.json` | Manual registry of every recurring `grokbot`, `t3-task`, and `t3-workflow` job (prompt/promptFile, model, connectors, schedule, runner, host) |
+| `recurring-jobs.json` | Manual registry of every recurring `grokbot`, `t3-task`, `t3-workflow`, and `cron` job (prompt/promptFile, model, connectors, schedule, runner, host) |
 | `prompts/<job-id>.md` | Portable Markdown prompts referenced via `"promptFile"` in `recurring-jobs.json` |
 | `RECURRING-JOBS.md` | Auto-generated summary table (`./sync-workflows.py --sync-table`) |
 | `sync-workflows.py` | Validates both registries, atomically copies T3 workflow code into `~/.t3/workflows/`, audits both Macs over SSH, and handles migrations |
@@ -37,10 +37,10 @@ Keeping every recurring job's **prompt, model, recommended connectors, schedule,
 }
 ```
 
-## Lifecycle: create, promote, or migrate off Grokbot <-> T3
+## Lifecycle: create, promote, or migrate across Grokbot / T3 / Cron
 
-1. **When creating any Grokbot recurring task, T3 scheduled task, or T3 workflow:**
-   - Record it in `recurring-jobs.json` (put multi-line prompts in `prompts/<job-id>.md`) with its `runner` (`grokbot` | `t3-task` | `t3-workflow`), single `machine`, `schedule` (with timezone), `model`, `connectors`, and `purpose`.
+1. **When creating any Grokbot recurring task, T3 scheduled task, T3 workflow, or scheduled cron job:**
+   - Record it in `recurring-jobs.json` (put multi-line prompts in `prompts/<job-id>.md`) with its `runner` (`grokbot` | `t3-task` | `t3-workflow` | `cron`), single `machine`, `schedule` (with timezone), `model`, `connectors`, and `purpose`.
    - If it also has durable T3 workflow code (`<name>.ts`), register the file in `registry.json` and link `"workflowFile": "<name>.ts"`.
    - Regenerate the table, validate, commit, and push:
      ```bash
@@ -48,7 +48,7 @@ Keeping every recurring job's **prompt, model, recommended connectors, schedule,
      ./workflows/sync-workflows.py --apply --fleet
      ./workflows/sync-workflows.py --audit --fleet
      ```
-2. **When moving a job between runners (`grokbot` <-> `t3-task` <-> `t3-workflow`) or machines (`macbook-pro` -> `mac-studio`):**
+2. **When moving a job between runners (`grokbot` <-> `t3-task` <-> `t3-workflow` <-> `cron`) or machines (`macbook-pro` -> `mac-studio`):**
    ```bash
    ./workflows/sync-workflows.py --migrate-job <job-id> --runner t3-workflow --job-machine mac-studio
    ./workflows/sync-workflows.py --set-owner <name>.ts mac-studio   # if durable workflow file

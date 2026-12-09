@@ -41,8 +41,8 @@ def make_registry(workflows: dict) -> dict:
 def make_recurring(jobs: dict) -> dict:
     return {
         "version": 1,
-        "runners": ["grokbot", "t3-task", "t3-workflow"],
-        "hosts": ["macbook-pro", "mac-studio", "grokbot-cloud"],
+        "runners": ["grokbot", "t3-task", "t3-workflow", "cron"],
+        "hosts": ["macbook-pro", "mac-studio", "grokbot-cloud", "a-series-ci", "a-series-hosting"],
         "jobs": jobs,
     }
 
@@ -203,7 +203,7 @@ class T3WorkflowsSyncTests(unittest.TestCase):
             mod.save_recurring_jobs(wf_dir, rec)
             self.assertEqual(mod.validate_recurring_jobs(wf_dir, rec, reg), [])
 
-            # Migrate off grokbot -> t3-workflow on mac-studio
+            # Migrate off grokbot -> t3-workflow on mac-studio, then -> cron on mac-studio
             rc = mod.main([
                 "--workflows-dir", str(wf_dir),
                 "--migrate-job", "sentry-triage",
@@ -218,6 +218,16 @@ class T3WorkflowsSyncTests(unittest.TestCase):
             self.assertIn("`sentry-triage`", md)
             self.assertIn("`t3-workflow`", md)
             self.assertIn("sentry-cli, github, grokbot-gateway", md)
+
+            rc2 = mod.main([
+                "--workflows-dir", str(wf_dir),
+                "--migrate-job", "sentry-triage",
+                "--runner", "cron",
+                "--job-machine", "mac-studio",
+            ])
+            self.assertEqual(rc2, 0)
+            migrated2 = mod.load_recurring_jobs(wf_dir)
+            self.assertEqual(migrated2["jobs"]["sentry-triage"]["runner"], "cron")
 
     def test_recurring_jobs_rejects_missing_prompt_or_duplicate_workflow_claim(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

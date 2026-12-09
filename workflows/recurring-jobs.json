@@ -3,12 +3,15 @@
   "runners": [
     "grokbot",
     "t3-task",
-    "t3-workflow"
+    "t3-workflow",
+    "cron"
   ],
   "hosts": [
     "macbook-pro",
     "mac-studio",
-    "grokbot-cloud"
+    "grokbot-cloud",
+    "a-series-ci",
+    "a-series-hosting"
   ],
   "jobs": {}
 }

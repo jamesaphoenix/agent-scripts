@@ -3,7 +3,7 @@
 
 Source of truth:
   agent-scripts/workflows/registry.json         (T3 durable workflow files -> single machine)
-  agent-scripts/workflows/recurring-jobs.json   (ALL recurring jobs: grokbot, t3-task, t3-workflow)
+  agent-scripts/workflows/recurring-jobs.json   (ALL recurring jobs: grokbot, t3-task, t3-workflow, cron)
   agent-scripts/workflows/prompts/<job-id>.md   (portable prompt files)
   agent-scripts/workflows/RECURRING-JOBS.md     (generated overview table)
 
@@ -37,9 +37,9 @@ FORBIDDEN_SECRET_RES = [
     ("API key literal", re.compile(r"\b(?:sk-|ghp_|gho_|AIza)[A-Za-z0-9_-]{16,}")),
     ("ANTHROPIC_API_KEY reference", re.compile(r"\bANTHROPIC_API_KEY\b|op://api-keys/Anthropic/")),
 ]
-VALID_TRIGGERS = ("t3-schedule", "grokbot-schedule", "manual", "webhook")
-VALID_RUNNERS = ("grokbot", "t3-task", "t3-workflow")
-VALID_JOB_HOSTS = ("macbook-pro", "mac-studio", "grokbot-cloud")
+VALID_TRIGGERS = ("t3-schedule", "grokbot-schedule", "cron", "manual", "webhook")
+VALID_RUNNERS = ("grokbot", "t3-task", "t3-workflow", "cron")
+VALID_JOB_HOSTS = ("macbook-pro", "mac-studio", "grokbot-cloud", "a-series-ci", "a-series-hosting")
 MANIFEST_FILE = ".managed-workflows.json"
 RECURRING_JOBS_FILE = "recurring-jobs.json"
 RECURRING_JOBS_MD = "RECURRING-JOBS.md"
@@ -208,7 +208,7 @@ def validate_recurring_jobs(
     if not isinstance(jobs, dict):
         return [f"{RECURRING_JOBS_FILE}: must define a 'jobs' object"]
 
-    valid_hosts = set(registry.get("machines", {}).keys()) | {"grokbot-cloud"}
+    valid_hosts = set(registry.get("machines", {}).keys()) | set(VALID_JOB_HOSTS)
     registered_workflows = registry.get("workflows", {})
     enabled_workflow_claims: dict[str, list[str]] = {}
 
@@ -227,7 +227,7 @@ def validate_recurring_jobs(
         machine = entry.get("machine")
         if not isinstance(machine, str) or machine not in valid_hosts:
             errors.append(f"{prefix}: 'machine' must be a single string in {sorted(valid_hosts)}, got {machine!r}")
-        elif runner in ("t3-task", "t3-workflow") and machine == "grokbot-cloud":
+        elif runner in ("t3-task", "t3-workflow", "cron") and machine == "grokbot-cloud":
             errors.append(f"{prefix}: runner '{runner}' cannot use machine 'grokbot-cloud'")
 
         enabled = entry.get("enabled")

@@ -9,6 +9,7 @@ export PATH="/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin:${PA
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")" && pwd)"
 ROOT_DIR="$(cd "$SCRIPT_DIR/../.." && pwd)"
+source "$SCRIPT_DIR/qwen4-profile.sh"
 LABEL="${LLAMA_SERVE_LAUNCHD_LABEL:-com.jud.llama-server}"
 STATE_DIR="${LLAMA_SERVE_STATE_DIR:-$ROOT_DIR/state/llama-server}"
 MODEL_DIR="${LLAMA_SERVE_MODEL_DIR:-$HOME/models}"
@@ -30,6 +31,14 @@ PLIST_PATH="$PLIST_DIR/${LABEL}.plist"
 for n in "$PORT" "$PARALLEL" "$CTX_PER_SLOT"; do
   [[ "$n" =~ ^[0-9]+$ ]] || { echo "Expected integers for port/parallel/ctx, got '$n'."; exit 1; }
 done
+
+# A missing runtime or incomplete download must leave the loaded service intact.
+if [[ "$MODEL_FILE" == "$QWEN4_MODEL" ]]; then
+  for shard in "$MODEL_FILE" "${MODEL_FILE/00001-of-00002/00002-of-00002}"; do
+    [[ -s "$MODEL_DIR/$shard" ]] || { echo "Missing Qwen4 shard: $MODEL_DIR/$shard" >&2; exit 1; }
+  done
+  [[ -x "$LLAMA_SERVE_BIN" ]] || { echo "Missing Qwen4 executable: $LLAMA_SERVE_BIN" >&2; exit 1; }
+fi
 
 mkdir -p "$PLIST_DIR" "$STATE_DIR/logs"
 
@@ -61,6 +70,8 @@ cat >"$PLIST_PATH" <<PLIST
   <dict>
     <key>PATH</key>
     <string>/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin</string>
+    <key>LLAMA_SERVE_BIN</key>
+    <string>${LLAMA_SERVE_BIN:-llama-server}</string>
     <key>LLAMA_SERVE_MODEL_DIR</key>
     <string>${MODEL_DIR}</string>
     <key>LLAMA_SERVE_MODEL</key>
@@ -143,5 +154,5 @@ file is still downloading, then comes up on its own once the file lands.
 Inspect:
   launchctl print "gui/${uid}/${LABEL}"
 Health:
-  curl -s http://\$(tailscale ip -4 | head -1):${PORT}/health
+  curl -fsS http://${LLAMA_SERVE_HOST:-127.0.0.1}:${PORT}/health
 EOF

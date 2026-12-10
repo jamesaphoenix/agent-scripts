@@ -15,6 +15,9 @@ set -euo pipefail
 
 export PATH="/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin:${PATH:-}"
 
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+source "$SCRIPT_DIR/qwen4-profile.sh"
+
 MODEL_DIR="${LLAMA_SERVE_MODEL_DIR:-$HOME/models}"
 MODEL_FILE="${LLAMA_SERVE_MODEL:-Qwen3-Coder-Next-Q4_K_M.gguf}"
 MODEL_ALIAS="${LLAMA_SERVE_ALIAS:-qwen3-coder-next}"
@@ -99,8 +102,9 @@ if [[ ! -f "$MODEL_PATH" ]]; then
   exit 1
 fi
 
-command -v llama-server >/dev/null 2>&1 || {
-  echo "llama-server not found (brew install llama.cpp)"
+SERVER_BIN="${LLAMA_SERVE_BIN:-llama-server}"
+command -v "$SERVER_BIN" >/dev/null 2>&1 || {
+  echo "llama-server executable not found: $SERVER_BIN" >&2
   exit 1
 }
 
@@ -174,4 +178,4 @@ echo "  model:    $MODEL_PATH"
 echo "  bind:     http://$HOST:$PORT  (OpenAI-compatible at /v1)"
 echo "  slots:    $PARALLEL x ${CTX_PER_SLOT} ctx  (kv ${CACHE_TYPE_K}/${CACHE_TYPE_V}, fit margin ${FIT_TARGET_MIB}MiB, spec ${SPEC_TYPE}, reason ${REASONING_EFFORT}/${REASONING_BUDGET})"
 echo "  extra:    ${EXTRA_ARGS:-none}"
-exec llama-server "${args[@]}"
+exec "$SERVER_BIN" "${args[@]}"

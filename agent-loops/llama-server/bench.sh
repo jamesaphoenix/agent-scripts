@@ -14,14 +14,14 @@ set -uo pipefail
 
 HOST="${1:-${LLAMA_BENCH_HOST:-100.77.197.1}}"
 PORT="${2:-${LLAMA_BENCH_PORT:-8080}}"
-MODEL="${3:-${LLAMA_BENCH_MODEL:-qwen3-coder-next}}"
+MODEL="${3:-${LLAMA_BENCH_MODEL:-qwen4-35b-a3b}}"
 BASE="http://${HOST}:${PORT}"
 MAX_TOKENS="${LLAMA_BENCH_MAX_TOKENS:-256}"
 
 command -v curl >/dev/null || { echo "curl required"; exit 1; }
 command -v python3 >/dev/null || { echo "python3 required"; exit 1; }
 
-curl -s -m 5 "$BASE/health" >/dev/null || { echo "server not healthy at $BASE"; exit 1; }
+curl -fsS -m 5 "$BASE/health" >/dev/null || { echo "server not healthy at $BASE"; exit 1; }
 
 TMP="$(mktemp -d)"
 trap 'rm -rf "$TMP"' EXIT
@@ -58,17 +58,20 @@ summarise() {
 import json, sys
 label, elapsed = sys.argv[1], float(sys.argv[2])
 files = sys.argv[3:]
-pt = ct = 0; ok = 0
+pt = ct = 0; ok = 0; errors = 0
 for f in files:
     try:
         d = json.load(open(f))
-        u = d.get("usage") or {}
+        if not d.get("choices") or not d.get("usage"):
+            errors += 1
+            continue
+        u = d["usage"]
         pt += u.get("prompt_tokens") or 0
         ct += u.get("completion_tokens") or 0
         ok += 1
-    except Exception:
-        pass
-print(f"  {label:<28} {ok} req  {elapsed:6.1f}s  "
+    except (OSError, ValueError, TypeError):
+        errors += 1
+print(f"  {label:<28} {ok} ok {errors} failed  {elapsed:6.1f}s  "
       f"prompt={pt:>6}  gen={ct:>5}  "
       f"agg_gen={ct/elapsed if elapsed else 0:6.1f} tok/s  "
       f"agg_total={(pt+ct)/elapsed if elapsed else 0:7.1f} tok/s")

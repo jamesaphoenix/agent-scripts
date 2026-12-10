@@ -1,0 +1,12 @@
+[Unit]
+Description=Daily toolchain and agent CLI self-update (dotfiles bin/toolchain-daily)
+Documentation=file://@DOTFILES_DIR@/toolchain/versions.env
+
+[Service]
+Type=oneshot
+Environment=PATH=%h/.local/bin:%h/.local/opt/node24/bin:/usr/local/bin:/usr/bin:/bin:/home/linuxbrew/.linuxbrew/bin
+ExecStart=@DOTFILES_DIR@/bin/toolchain-daily
+Nice=10
+IOSchedulingClass=idle
+# User-space only: the script writes under $HOME (~/.local, ~/.config/uv, shell profiles)
+# and never restarts or kills sessions, MCP servers, runners or containers.

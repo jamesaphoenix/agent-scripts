@@ -1,0 +1,11 @@
+[Unit]
+Description=Daily toolchain and agent CLI self-update
+
+[Timer]
+OnCalendar=*-*-* 04:30:00
+RandomizedDelaySec=15m
+Persistent=true
+Unit=toolchain-daily.service
+
+[Install]
+WantedBy=timers.target

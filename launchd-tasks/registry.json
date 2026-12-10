@@ -371,6 +371,42 @@
         ]
       },
       "notes": "A single locked native observer checks NAS releases, public APIs and native compute. After 48 continuous healthy hours on unchanged releases, removes only obsolete Studio observability and stopped migrated application containers. Keeps CI databases, Redis, Temporal, all volumes, images, unrelated jobs and reusable caches. No agent dispatch or workflow starts from health probes."
+    },
+    {
+      "id": "toolchain-daily-macbook",
+      "name": "Daily toolchain and agent CLI self-update (MacBook Pro)",
+      "machine": "macbook-pro",
+      "enabled": true,
+      "launchdLabel": "com.jud.toolchain-daily",
+      "schedule": "daily 04:30 local (missed slot fires on next wake)",
+      "requiresOpServiceAccount": false,
+      "notes": "Self-update of Node, uv, Python, agent CLIs and brew metadata from dotfiles toolchain/versions.env via dotfiles bin/toolchain-daily. Never runs install.sh, needs no secrets, never restarts sessions, MCP servers, runners or containers; CLIs whose updater replaces files in place are skipped while running. Log: ~/.local/state/jud/toolchain-daily.log. Linux boxes use a systemd user timer instead (agent-loops/toolchain-daily/README.md).",
+      "install": {
+        "kind": "command",
+        "workdir": "/Users/jamesaphoenix/Desktop/projects/just-understanding-data/agent-scripts",
+        "command": [
+          "bash",
+          "agent-loops/toolchain-daily/install-launchd.sh"
+        ]
+      }
+    },
+    {
+      "id": "toolchain-daily-studio",
+      "name": "Daily toolchain and agent CLI self-update (Mac Studio)",
+      "machine": "mac-studio",
+      "enabled": true,
+      "launchdLabel": "com.jud.toolchain-daily",
+      "schedule": "daily 04:30 local (missed slot fires on next wake)",
+      "requiresOpServiceAccount": false,
+      "notes": "Self-update of Node, uv, Python, agent CLIs and brew metadata from dotfiles toolchain/versions.env via dotfiles bin/toolchain-daily. Never runs install.sh, needs no secrets, never restarts sessions, MCP servers, runners or containers; CLIs whose updater replaces files in place are skipped while running. Log: ~/.local/state/jud/toolchain-daily.log. Linux boxes use a systemd user timer instead (agent-loops/toolchain-daily/README.md).",
+      "install": {
+        "kind": "command",
+        "workdir": "/Users/jamesphoenix/agent-runtime/just-understanding-data/agent-scripts",
+        "command": [
+          "bash",
+          "agent-loops/toolchain-daily/install-launchd.sh"
+        ]
+      }
     }
   ]
 }

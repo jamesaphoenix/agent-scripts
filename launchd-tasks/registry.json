@@ -173,6 +173,24 @@
       "notes": "Qwen4-35B-A3B UD-Q4_K_M for coding agents. The model, pinned runtime path and sampling settings are in agent-loops/llama-server/qwen4-profile.sh. Two 131072-token slots share one resident model. The private backend listens on 127.0.0.1:8082. The render-priority gateway provides the tailnet API at http://100.77.197.1:8080/v1."
     },
     {
+      "id": "studio-gpu-wired-limit",
+      "name": "Set the Studio GPU wired-memory allowance to 112 GiB",
+      "enabled": true,
+      "machine": "mac-studio",
+      "launchdLabel": "com.jud.studio-gpu-wired-limit",
+      "launchdDomain": "system",
+      "schedule": "once at boot, retry on failure",
+      "install": {
+        "kind": "command",
+        "workdir": "/Users/jamesphoenix/agent-runtime/just-understanding-data/agent-scripts",
+        "command": [
+          "bash",
+          "agent-loops/studio-gpu-wired-limit/install-launchd.sh"
+        ]
+      },
+      "notes": "Installs a root-owned LaunchDaemon with administrator approval. The 128 GiB M4 Max retains 16 GiB outside the GPU allowance."
+    },
+    {
       "id": "playwright-cli-reaper",
       "name": "Playwright CLI reaper (stale daemons + orphaned headless Chrome)",
       "machine": "macbook-pro",

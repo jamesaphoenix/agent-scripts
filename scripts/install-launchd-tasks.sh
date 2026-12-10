@@ -62,6 +62,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -238,7 +239,7 @@ def install_task(task: dict[str, Any], dry_run: bool) -> None:
         raise SystemExit(f"Unknown install kind for task {task['id']}: {kind}")
 
 
-def launchctl_list() -> dict[str, tuple[str, str]]:
+def launchctl_list(tasks: list[dict[str, Any]]) -> dict[str, tuple[str, str]]:
     """label -> (pid, last exit) from `launchctl list`."""
     out = run_text(["launchctl", "list"])
     result: dict[str, tuple[str, str]] = {}
@@ -246,6 +247,15 @@ def launchctl_list() -> dict[str, tuple[str, str]]:
         parts = line.split("\t")
         if len(parts) == 3:
             result[parts[2]] = (parts[0], parts[1])
+    for task in tasks:
+        if task.get("launchdDomain") == "system":
+            label = task["launchdLabel"]
+            result.pop(label, None)
+            report = run_text(["launchctl", "print", f"system/{label}"])
+            if report:
+                pid = re.search(r"^\s*pid = (\d+)$", report, re.MULTILINE)
+                code = re.search(r"^\s*last exit code = (-?\d+)$", report, re.MULTILINE)
+                result[label] = (pid[1] if pid else "-", code[1] if code else "-")
     return result
 
 
@@ -255,12 +265,14 @@ def status_task(task: dict[str, Any], loaded: dict[str, tuple[str, str]]) -> Non
     if not label:
         print("  launchd: no label")
         return
-    uid = os.getuid()
+    system = task.get("launchdDomain") == "system"
+    domain = "system" if system else f"gui/{os.getuid()}"
     print(f"  launchd: {'loaded' if label in loaded else 'not loaded'} ({label})")
-    plist = Path.home() / "Library" / "LaunchAgents" / f"{label}.plist"
+    directory = Path("/Library/LaunchDaemons") if system else Path.home() / "Library/LaunchAgents"
+    plist = directory / f"{label}.plist"
     print(f"  plist: {'installed' if plist.exists() else 'missing'} ({plist})")
     print_result = subprocess.run(
-        ["launchctl", "print", f"gui/{uid}/{label}"],
+        ["launchctl", "print", f"{domain}/{label}"],
         capture_output=True,
         check=False,
         text=True,
@@ -275,11 +287,12 @@ def status_task(task: dict[str, Any], loaded: dict[str, tuple[str, str]]) -> Non
 
 
 def audit(data: dict[str, Any], tasks: list[dict[str, Any]]) -> int:
-    """Compare the registry with what is actually in ~/Library/LaunchAgents."""
-    loaded = launchctl_list()
-    plist_dir = Path.home() / "Library" / "LaunchAgents"
+    """Compare the registry with installed and loaded launchd jobs."""
+    loaded = launchctl_list(tasks)
+    plist_dirs = [Path.home() / "Library/LaunchAgents", Path("/Library/LaunchDaemons")]
     installed_own = {
-        p.stem for p in plist_dir.glob("*.plist") if p.stem.startswith(OWN_LABEL_PREFIXES)
+        p.stem for directory in plist_dirs for p in directory.glob("*.plist")
+        if p.stem.startswith(OWN_LABEL_PREFIXES)
     }
     # Labels registered for this machine, plus extra labels a task declares it owns
     # (e.g. the auto-fix runner task installs two agents under one registry entry).
@@ -321,7 +334,7 @@ def audit(data: dict[str, Any], tasks: list[dict[str, Any]]) -> int:
             hint = f"registered for {owner}" if owner else "not in registry at all"
             print(f"  {label:50s} {hint}")
     else:
-        print("no unregistered com.jud / com.octospark / com.jamesphoenix agents installed here.")
+        print("no unregistered com.jud / com.octospark / com.jamesphoenix jobs installed here.")
     print()
     print("ok" if problems == 0 else f"{problems} problem(s)")
     return 0 if problems == 0 else 1
@@ -362,7 +375,7 @@ def main() -> int:
             display_task(data, task)
         return 0
     if MODE == "status":
-        loaded = launchctl_list()
+        loaded = launchctl_list(tasks)
         for task in tasks:
             status_task(task, loaded)
         return 0

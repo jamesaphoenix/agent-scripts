@@ -10,6 +10,8 @@ if [[ "${LLAMA_SERVE_MODEL:-$QWEN4_MODEL}" == "$QWEN4_MODEL" ]]; then
   : "${LLAMA_SERVE_CTX_PER_SLOT:=131072}"
   : "${LLAMA_SERVE_REASONING_EFFORT:=low}"
   : "${LLAMA_SERVE_REASONING_BUDGET:=4096}"
-  : "${LLAMA_SERVE_SPEC_TYPE:=none}"
+  : "${LLAMA_SERVE_SPEC_TYPE:=draft-mtp}"
+  # Matching-prefix caching works independently of this unsupported KV-shift feature.
+  : "${LLAMA_SERVE_CACHE_REUSE:=0}"
   : "${LLAMA_SERVE_EXTRA_ARGS=--load-mode mmap --lazy-mode on -ot per_layer_token_embd=CPU --temp 1.0 --top-p 0.95 --top-k 20 --min-p 0 --cache-ram 8192}"
 fi

@@ -398,13 +398,14 @@
       "launchdLabel": "com.jud.toolchain-daily",
       "schedule": "daily 04:30 local (missed slot fires on next wake)",
       "requiresOpServiceAccount": false,
-      "notes": "Self-update of Node, uv, Python, agent CLIs and brew metadata from dotfiles toolchain/versions.env via dotfiles bin/toolchain-daily. Never runs install.sh, needs no secrets, never restarts sessions, MCP servers, runners or containers; CLIs whose updater replaces files in place are skipped while running. Log: ~/.local/state/jud/toolchain-daily.log. Linux boxes use a systemd user timer instead (agent-loops/toolchain-daily/README.md).",
+      "notes": "Self-update of Node, uv, Python, agent CLIs and brew metadata from dotfiles toolchain/versions.env via dotfiles bin/toolchain-daily. Never runs install.sh, needs no secrets, never restarts sessions, MCP servers, runners or containers; CLIs whose updater replaces files in place are skipped while running. Log: ~/.local/state/jud/toolchain-daily.log. Linux boxes use a systemd user timer instead (agent-loops/toolchain-daily/README.md). On the Studio launchd cannot read ~/Desktop (TCC), so the job runs from a dotfiles clone at ~/agent-runtime/just-understanding-data/dotfiles that the job itself pulls.",
       "install": {
         "kind": "command",
         "workdir": "/Users/jamesphoenix/agent-runtime/just-understanding-data/agent-scripts",
         "command": [
           "bash",
-          "agent-loops/toolchain-daily/install-launchd.sh"
+          "agent-loops/toolchain-daily/install-launchd.sh",
+          "--runtime-clone"
         ]
       }
     }

@@ -50,6 +50,26 @@ describe("classifyProviderError", () => {
     it(name, () => assert.equal(classifyProviderError({ errorMessage: msg, status })?.kind, want));
   }
 
+  it("keeps the Studio gateway's transient admission errors local", () => {
+    const errors = [
+      { errorMessage: '429: {"message":"Local inference admission paused: normal","type":"local_backpressure"}' },
+      { errorMessage: "429 Local inference admission paused: slots_busy" },
+      { errorMessage: "Local inference admission paused: render_active", status: 503 },
+      { errorMessage: '503: {"error":{"type":"local_backpressure"}}' },
+      { errorMessage: "local_backpressure: overloaded" },
+      { status: 429 },
+      { status: 503 },
+    ];
+    for (const error of errors) {
+      assert.equal(classifyProviderError({ provider: "mac-studio", ...error }), undefined);
+    }
+    const local = { role: "assistant", stopReason: "error", provider: "mac-studio", errorMessage: "429" };
+    assert.equal(classifyAssistant(local, 429, "openai-codex"), undefined);
+    assert.equal(classifyAssistant({ ...local, provider: undefined }, 429, "mac-studio"), undefined);
+    assert.equal(classifyProviderError({ provider: "openai-codex", status: 429 })?.kind, "rate_limit");
+    assert.equal(classifyProviderError({ provider: "openai-codex", errorMessage: "503 overloaded" })?.kind, "overloaded");
+  });
+
   it("scopes quota/auth/429 to the provider and 529 to the model", () => {
     assert.equal(classifyProviderError({ errorMessage: "usage limit" })?.scope, "provider");
     assert.equal(classifyProviderError({ errorMessage: "401" })?.scope, "provider");

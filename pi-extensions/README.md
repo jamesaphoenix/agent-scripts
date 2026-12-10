@@ -67,6 +67,10 @@ tool failures and normal answers never trigger it.
 | `rate_limit` | 429, rate limit, too many requests | whole provider |
 
 Context-window overflows, 413s, 5xx and network errors are left to pi's own retry and compaction.
+Mac Studio admission responses (429 when slots are occupied and 503 when admission is paused)
+also use Pi's normal retry on the local model. In an existing session, run `/reload` to load an
+updated extension. If an older version already switched the session, use `/model` to select
+`mac-studio/qwen4-35b-a3b` again.
 The last HTTP status seen by `after_provider_response` is used when the error text is vague.
 
 ### What it does

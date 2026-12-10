@@ -15,6 +15,7 @@ export interface Classification {
 }
 
 export interface ProviderSignal {
+  provider?: string;
   errorMessage?: string;
   /** Last HTTP status seen for this request via after_provider_response, if any. */
   status?: number;
@@ -59,6 +60,11 @@ const NOT_FAILOVER = /context[_ ](length|window)|prompt is too long|maximum cont
 
 export function classifyProviderError(signal: ProviderSignal): Classification | undefined {
   const text = signal.errorMessage ?? "";
+  // Studio capacity is shared with renders. Pi's normal retry must stay on this provider.
+  if (signal.provider === "mac-studio" && (
+    signal.status === 429 || signal.status === 503 ||
+    /\b(?:429|503|local_backpressure)\b|Local inference admission paused:/i.test(text)
+  )) return undefined;
   if (text && NOT_FAILOVER.test(text)) return undefined;
   for (const rule of RULES) {
     if (text && rule.re.test(text)) return { kind: rule.kind, scope: rule.scope, reason: rule.reason };
@@ -78,14 +84,15 @@ export function classifyProviderError(signal: ProviderSignal): Classification | 
 
 export interface AssistantLike {
   role: string;
+  provider?: string;
   stopReason?: string;
   errorMessage?: string;
 }
 
 /** Only provider errors on an assistant message can trigger failover; aborts and normal stops never do. */
-export function classifyAssistant(msg: AssistantLike | undefined, status?: number): Classification | undefined {
+export function classifyAssistant(msg: AssistantLike | undefined, status?: number, currentProvider?: string): Classification | undefined {
   if (!msg || msg.role !== "assistant" || msg.stopReason !== "error") return undefined;
-  return classifyProviderError({ errorMessage: msg.errorMessage, status });
+  return classifyProviderError({ provider: msg.provider ?? currentProvider, errorMessage: msg.errorMessage, status });
 }
 
 // ---------------------------------------------------------------------------

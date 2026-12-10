@@ -58,7 +58,8 @@ const server = createServer((req, res) => {
     const lastUser = [...(parsed.messages ?? [])].reverse().find((m) => m.role === "user");
     const lastUserText = typeof lastUser?.content === "string" ? lastUser.content : JSON.stringify(lastUser?.content ?? "");
     hits.push({ provider, lastUserText });
-    const b = behaviour[provider] ?? { answer: `default answer from ${provider}` };
+    const scenario = behaviour[provider];
+    const b = (Array.isArray(scenario) ? scenario.shift() : scenario) ?? { answer: `default answer from ${provider}` };
     if (b.status) {
       res.writeHead(b.status, { "content-type": "application/json", ...(b.headers ?? {}) });
       res.end(JSON.stringify(b.body));
@@ -71,12 +72,12 @@ const server = createServer((req, res) => {
 let base;
 let agentDir;
 
-function runPi(prompt, { models = "fake-a/model-a,fake-b/model-b", timeoutMs = 60_000 } = {}) {
+function runPi(prompt, { provider = "fake-a", models = "fake-a/model-a,fake-b/model-b", timeoutMs = 60_000 } = {}) {
   return new Promise((resolvePromise) => {
     const started = Date.now();
     const child = spawn(
       PI,
-      ["-p", "--no-session", "-ne", "-ns", "-nc", "-np", "--offline", "-e", EXT, "--provider", "fake-a", "--model", "model-a", prompt],
+      ["-p", "--no-session", "-ne", "-ns", "-nc", "-np", "--offline", "-e", EXT, "--provider", provider, "--model", "model-a", prompt],
       {
         cwd: agentDir,
         env: { ...process.env, PI_CODING_AGENT_DIR: agentDir, PI_FAILOVER_MODELS: models, PI_OFFLINE: "1" },
@@ -118,7 +119,12 @@ describe("subscription-failover e2e (fake providers)", { skip: !hasPi && "pi is 
     });
     writeFileSync(
       join(agentDir, "models.json"),
-      JSON.stringify({ providers: { "fake-a": provider("fake-a", "model-a"), "fake-b": provider("fake-b", "model-b"), "fake-c": provider("fake-c", "model-c") } }, null, 2),
+      JSON.stringify({ providers: {
+        "mac-studio": provider("mac-studio", "model-a"),
+        "fake-a": provider("fake-a", "model-a"),
+        "fake-b": provider("fake-b", "model-b"),
+        "fake-c": provider("fake-c", "model-c"),
+      } }, null, 2),
     );
     // Fast backoff so pi's own auto-retry path is exercised quickly.
     writeFileSync(join(agentDir, "settings.json"), JSON.stringify({ retry: { enabled: true, maxRetries: 3, baseDelayMs: 50, provider: { maxRetries: 0 } } }));
@@ -128,6 +134,24 @@ describe("subscription-failover e2e (fake providers)", { skip: !hasPi && "pi is 
     server.close();
     if (agentDir) rmSync(agentDir, { recursive: true, force: true });
   });
+
+  for (const [status, reason] of [[429, "normal"], [503, "memory_pressure"]]) {
+    it(`keeps both attempts on mac-studio when local admission returns ${status}`, async () => {
+      hits.length = 0;
+      behaviour = {
+        "mac-studio": [
+          { status, body: { error: { message: `Local inference admission paused: ${reason}`, type: "local_backpressure" } } },
+          { answer: "STUDIO-RECOVERED" },
+        ],
+        "fake-b": { answer: "FALLBACK-WAS-CALLED" },
+      };
+      const result = await runPi("Complete the local task", { provider: "mac-studio", models: "fake-b/model-b" });
+      assert.equal(result.code, 0, result.stderr);
+      assert.match(result.stdout, /STUDIO-RECOVERED/);
+      assert.doesNotMatch(result.stderr, /Switching to/);
+      assert.deepEqual(hits.map((h) => h.provider), ["mac-studio", "mac-studio"]);
+    });
+  }
 
   it("usage-limit 429 on the first provider switches and the retry succeeds on the second", async () => {
     hits.length = 0;

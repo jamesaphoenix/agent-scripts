@@ -28,6 +28,7 @@ import {
   loadConfig,
   resendText,
   selectNext,
+  type AssistantLike,
   type CandidateRef,
   type Classification,
   type FailoverConfig,
@@ -84,7 +85,7 @@ export default function subscriptionFailover(pi: ExtensionAPI) {
   let original: { text: string; images?: ImagePart[] } | undefined;
   let toolActivity = false;
   let ownResendPending = false;
-  let lastAssistant: { role: string; stopReason?: string; errorMessage?: string } | undefined;
+  let lastAssistant: AssistantLike | undefined;
   let lastStatus: number | undefined;
   let lastHeaders: Record<string, string> | undefined;
   let pending: PendingSwitch | undefined;
@@ -211,16 +212,16 @@ export default function subscriptionFailover(pi: ExtensionAPI) {
   });
 
   pi.on("message_end", (event) => {
-    const m = event.message as { role: string; stopReason?: string; errorMessage?: string };
+    const m = event.message as AssistantLike;
     if (m.role === "toolResult") toolActivity = true;
     if (m.role === "assistant") lastAssistant = m;
   });
 
   pi.on("agent_end", async (event, ctx) => {
     if (!config.enabled) return;
-    const msgs = event.messages as Array<{ role: string; stopReason?: string; errorMessage?: string }>;
+    const msgs = event.messages as Array<AssistantLike>;
     const last = [...msgs].reverse().find((m) => m.role === "assistant");
-    const cls = classifyAssistant(last, lastStatus);
+    const cls = classifyAssistant(last, lastStatus, ctx.model?.provider);
     if (!cls) return;
     const current = refOf(ctx.model);
     if (!current) return;

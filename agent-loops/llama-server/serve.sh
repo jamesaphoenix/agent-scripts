@@ -152,6 +152,9 @@ args=(
 if [[ -n "$SPEC_TYPE" && "$SPEC_TYPE" != "none" ]]; then
   args+=(--spec-type "$SPEC_TYPE")
 fi
+if [[ "$MODEL_FILE" == "$QWEN4_MODEL" && "$SPEC_TYPE" == "draft-mtp" ]]; then
+  args+=(--spec-draft-n-max 2)
+fi
 
 if [[ "$REASONING_BUDGET" != "-1" ]]; then
   args+=(--reasoning-budget "$REASONING_BUDGET")

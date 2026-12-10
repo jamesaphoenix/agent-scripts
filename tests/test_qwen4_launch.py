@@ -34,8 +34,24 @@ class Qwen4LaunchTests(unittest.TestCase):
         args = result.stdout.splitlines()
         for flag, value in {"--alias": "qwen4-35b-a3b", "--port": "8082",
                             "--parallel": "2", "--kv-unified-per-slot": "131072",
-                            "--reasoning-effort": "low"}.items():
+                            "--reasoning-effort": "low", "--spec-type": "draft-mtp",
+                            "--spec-draft-n-max": "2", "--cache-reuse": "0"}.items():
             self.assertEqual(args[args.index(flag) + 1], value)
+
+    def test_qwen4_spec_overrides_skip_draft_depth(self):
+        first = self.model_dir / QWEN4
+        first.parent.mkdir(parents=True)
+        first.touch()
+        for mode in ("none", "ngram-simple"):
+            with self.subTest(mode=mode):
+                result = self.run_script("serve.sh", LLAMA_SERVE_SPEC_TYPE=mode)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                args = result.stdout.splitlines()
+                self.assertNotIn("--spec-draft-n-max", args)
+                if mode == "none":
+                    self.assertNotIn("--spec-type", args)
+                else:
+                    self.assertEqual(args[args.index("--spec-type") + 1], mode)
 
     def test_existing_plist_can_restart_previous_model(self):
         self.model_dir.mkdir()
@@ -49,6 +65,8 @@ class Qwen4LaunchTests(unittest.TestCase):
         self.assertEqual(args[args.index("--alias") + 1], "previous")
         self.assertEqual(args[args.index("--reasoning-effort") + 1], "medium")
         self.assertNotIn("--lazy-mode", args)
+        self.assertNotIn("--spec-draft-n-max", args)
+        self.assertEqual(args[args.index("--cache-reuse") + 1], "256")
 
     def test_incomplete_qwen4_download_preserves_installed_plist(self):
         first = self.model_dir / QWEN4

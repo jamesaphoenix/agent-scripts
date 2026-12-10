@@ -35,6 +35,13 @@ both foreground tests and launchd. The reasoning effort defaults to `low`
 with a 4,096-token reasoning budget. Requests can select a Qwen4-supported
 effort. The client output limit also has to leave room for the answer.
 
+Qwen4 uses its embedded prediction head to draft up to two tokens at a time.
+To disable drafting and reinstall only this backend, run
+`LLAMA_SERVE_SPEC_TYPE=none ./scripts/install-launchd-tasks.sh --task llama-server`.
+Rerun the installer without the override to restore two-token drafting.
+
+[Qwen4 speculative decoding](https://unsloth.ai/docs/models/qwen4#mtp-speculative-decoding)
+
 [Qwen4 model card](https://huggingface.co/Qwen/Qwen4-35B-A3B) ·
 [Quantized weights](https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF/tree/3260a77d6f04ad2a5b227b1915b6a1d148140fad/UD-Q4_K_M) ·
 [llama.cpp runtime](https://github.com/ggml-org/llama.cpp/releases/tag/b13146)

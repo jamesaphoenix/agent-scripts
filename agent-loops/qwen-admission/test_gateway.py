@@ -72,3 +72,21 @@ class GatewayIntegrationTests(unittest.TestCase):
         self.assertEqual(caught.exception.code, 429)
         caught.exception.close()
         self.assertEqual(serve.state.active, 1)
+
+    def test_two_busy_slots_report_capacity_and_support_retry(self):
+        serve.state.active = 2
+        calls = Upstream.calls
+        with self.assertRaises(urllib.error.HTTPError) as caught:
+            self.request()
+        with caught.exception as response:
+            self.assertEqual(response.code, 429)
+            self.assertEqual(response.headers['Retry-After'], '5')
+            error = json.load(response)['error']
+        self.assertEqual(error['type'], 'local_backpressure')
+        self.assertEqual(error['reason'], 'slots_busy')
+        self.assertEqual((error['active'], error['limit']), (2, 2))
+        self.assertIn('slots_busy', error['message'])
+        self.assertEqual(Upstream.calls, calls)
+        serve.state.active = 1
+        with self.request() as response:
+            self.assertEqual(response.status, 200)

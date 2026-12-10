@@ -121,11 +121,17 @@ class Handler(BaseHTTPRequestHandler):
             rejected = state.active >= limit
             if rejected:
                 state.rejected += 1
+                active = state.active
             else:
                 state.active += 1
             rendering = state.resources.get('activeRenders', 0) > 0
         if rejected:
-            self.reply(429 if limit else 503, {'error': {'message': 'Local inference admission paused: ' + reason, 'type': 'local_backpressure'}}, retry=True)
+            if reason == 'normal':
+                reason = 'slots_busy'
+            self.reply(429 if limit else 503, {'error': {
+                'message': f'Local inference admission paused: {reason} ({active} active, limit {limit})',
+                'type': 'local_backpressure', 'reason': reason, 'active': active, 'limit': limit,
+            }}, retry=True)
             return
         started = time.monotonic()
         try:

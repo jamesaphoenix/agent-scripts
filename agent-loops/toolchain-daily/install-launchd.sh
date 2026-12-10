@@ -33,8 +33,8 @@ cat >"$PLIST_PATH" <<PLIST
   </dict>
   <key>RunAtLoad</key>
   <false/>
-  <key>ProcessType</key>
-  <string>Background</string>
+  <key>Nice</key>
+  <integer>10</integer>
   <key>StandardOutPath</key>
   <string>${STATE_DIR}/toolchain-daily.launchd.out.log</string>
   <key>StandardErrorPath</key>

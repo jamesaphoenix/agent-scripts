@@ -13,5 +13,19 @@
     "a-series-ci",
     "a-series-hosting"
   ],
-  "jobs": {}
+  "jobs": {
+    "smartcub-ads-value-tuner": {
+      "runner": "grokbot",
+      "machine": "grokbot-cloud",
+      "enabled": false,
+      "schedule": "0 9 * * 1 Europe/London",
+      "project": "smart-cub-learning",
+      "model": "claude-sonnet-5-5",
+      "fallbackModel": "gpt-6-luna",
+      "connectors": ["grokbot-gateway", "Mac Studio Tailscale SSH", "Google Ads REST via apply_values.py"],
+      "promptFile": "prompts/smartcub-ads-value-tuner.md",
+      "delivery": "pending-bot-and-channel-approval",
+      "purpose": "Review per-platform Smart Cub funnel rates and tune eligible Google Ads conversion values when tracking and sample sizes support a change"
+    }
+  }
 }

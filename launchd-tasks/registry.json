@@ -44,6 +44,24 @@
       "notes": "Runs the FreeAgent invoice collector from the Mac Studio runtime copy. Was hourly until 2026-09-04; daily is enough for a quarterly VAT tool (harvest.py widens its window to cover any gap, cap 35d) and keeps the Gmail refresh token warm. Gmail re-consent: python3 scripts/oauth_listener.py in the collector repo (writes to 1Password api-keys item + refreshes keychain caches). Secrets are read from the login keychain (op token, agent_mail_*, jud_fa_*); see README 'Caching secrets on the Studio over SSH'."
     },
     {
+      "id": "smartcub-funnel-rates",
+      "name": "Daily Smart Cub funnel rates snapshot",
+      "enabled": false,
+      "machine": "mac-studio",
+      "launchdLabel": "com.jud.smartcub-funnel-rates",
+      "schedule": "daily 06:00 Studio local time",
+      "requiresOpServiceAccount": true,
+      "install": {
+        "kind": "command",
+        "workdir": "/Users/jamesphoenix/projects/agent-scripts-smartcub-funnel-rates",
+        "command": [
+          "bash",
+          "agent-loops/smartcub-funnel-rates/install-launchd.sh"
+        ]
+      },
+      "notes": "Enable after the reviewed rates.py revision passes a manual read-only production run on Mac Studio. Uses a dedicated Smart Cub checkout under ~/projects and writes aggregate snapshots under ~/.local/state/smartcub-funnel-rates. See agent-loops/smartcub-funnel-rates/README.md."
+    },
+    {
       "id": "octospark-auto-fix-runners",
       "name": "Octospark Sentry auto-fix Temporal workers (staging + prod)",
       "enabled": true,

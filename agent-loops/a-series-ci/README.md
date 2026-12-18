@@ -48,7 +48,12 @@ integration shards beside the unit job (releases about 24 minutes before it, abo
 receives a job on it: its slot library admits slots 0 to 3. Added 18 Dec 2026 with one runner rather than two because `/`
 was 91% full (85 GB free, mostly octospark's tagged images) and each smart-cub-learning checkout takes 13 to 22 GB.
 
-Register it with `sudo agent-loops/a-series-ci/provision-burst-runner.sh`, passing a repository registration token on
+`a-series-6` (label `a-series-side`, slot 5, offset 10000, `_work6`) is the second repository runner. It takes the
+push-triggered side workflows (web, Code SDK Docs, studio and whiteboard deploys, the GCP monitoring sync and the mobile
+fixture gate), which otherwise took pool runners from the full tier the same push starts. Fallback variable:
+`CI_SIDE_RUNNER_LABEL=a-series`. Added the same night, after the daily image purge took `/` from 91% to 49%.
+
+Register them with `sudo agent-loops/a-series-ci/provision-burst-runner.sh [burst|side]`, passing a repository registration token on
 stdin (the script shows how to mint one). If it is down, set the `smart-cub-learning` repository variable
 `CI_FULL_TIER_BURST_LABEL=a-series` so those jobs return to the pool, then remove the variable once it is back.
 

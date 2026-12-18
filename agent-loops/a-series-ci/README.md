@@ -14,8 +14,11 @@ their exact allowlist in `lib/ci-admission.py`.
 `jud-ci-cleanup.timer` runs daily at 04:10 host time. It removes only detached
 CI containers labelled with a dead creator PID and age at least three hours,
 anonymous unattached volumes, dangling images, build cache older than seven
-days, and runner checkouts idle for seven days. It skips cache and checkout
-pruning while any job is active. `/tmp` is a 30 GB tmpfs, so every run (even
+days, tagged images that no container uses and that are older than three days
+(keeping the newest two of each repository, so CI builds keep a warm `--cache-from`;
+added 18 Dec 2026 when about 1,000 build tags held 540 GB and `/` was 91% full), and
+runner checkouts idle for seven days. While a job is active it waits up to 30 minutes for the host to go idle, then skips
+image, cache and checkout pruning. `/tmp` is a 30 GB tmpfs, so every run (even
 with jobs active) also removes Vitest compile-cache files unused for a day and
 the runner user's `/tmp/<nanoid>` Vitest folders untouched for six hours. It never prunes named volumes or tagged images.
 Run `python3 /opt/jud-ci/agent-loops/a-series-ci/cleanup.py` for a dry run.

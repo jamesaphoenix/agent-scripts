@@ -15,7 +15,9 @@ their exact allowlist in `lib/ci-admission.py`.
 CI containers labelled with a dead creator PID and age at least three hours,
 anonymous unattached volumes, dangling images, build cache older than seven
 days, and runner checkouts idle for seven days. It skips cache and checkout
-pruning while any job is active. It never prunes named volumes or tagged images.
+pruning while any job is active. `/tmp` is a 30 GB tmpfs, so every run (even
+with jobs active) also removes Vitest compile-cache files unused for a day and
+the runner user's `/tmp/<nanoid>` Vitest folders untouched for six hours. It never prunes named volumes or tagged images.
 Run `python3 /opt/jud-ci/agent-loops/a-series-ci/cleanup.py` for a dry run.
 
 `jud-ci-cache-cleanup.timer` runs weekly (Sunday 03:30 host time). It is the only

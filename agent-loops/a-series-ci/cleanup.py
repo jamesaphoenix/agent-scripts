@@ -4,8 +4,20 @@ import argparse
 from datetime import datetime, timezone
 import fcntl
 import json
+import os
 from pathlib import Path
+import re
+import shutil
 import subprocess
+import time
+
+# /tmp on the A Series CI host is a 30 GB tmpfs (memory). Vitest's Node compile
+# cache never evicts, and web unit runs leave /tmp/<nanoid>/client folders; on
+# 18 Dec 2026 they filled it and a full tier failed with ENOSPC.
+COMPILE_CACHE = 'tx-agent-kit-vitest-compile-cache'
+COMPILE_CACHE_MAX_AGE = 86400
+VITEST_TEMP = re.compile(r'^[A-Za-z0-9_-]{21}$')
+VITEST_TEMP_MAX_AGE = 6 * 3600
 
 
 def run(*args, apply=False):
@@ -38,6 +50,29 @@ def orphaned_containers():
         yield container_id
 
 
+def prune_tmp(tmp, apply=False, now=None):
+    """Remove compile-cache files unused for a day and the current user's vitest
+    temp folders untouched for six hours. Both are safe while jobs run: Node
+    rebuilds a missing cache entry, and no job lives six hours."""
+    now = time.time() if now is None else now
+    removed = []
+    cache = tmp / COMPILE_CACHE
+    if cache.is_dir() and not cache.is_symlink():
+        for path in cache.rglob('*'):
+            if path.is_file() and not path.is_symlink() and now - path.stat().st_mtime > COMPILE_CACHE_MAX_AGE:
+                removed.append(path)
+                if apply:
+                    path.unlink(missing_ok=True)
+    for path in tmp.iterdir() if tmp.is_dir() else []:
+        if (VITEST_TEMP.match(path.name) and path.is_dir() and not path.is_symlink()
+                and path.stat().st_uid == os.getuid() and now - path.stat().st_mtime > VITEST_TEMP_MAX_AGE):
+            removed.append(path)
+            if apply:
+                shutil.rmtree(path, ignore_errors=True)
+    print(('removed' if apply else 'would remove') + f' {len(removed)} stale /tmp entries', flush=True)
+    return removed
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--apply', action='store_true')
@@ -53,6 +88,7 @@ def main():
         except BlockingIOError:
             print('Another cleanup is running')
             return
+        prune_tmp(Path('/tmp'), apply=args.apply)
         for container_id in orphaned_containers():
             run('docker', 'rm', '-f', container_id, apply=args.apply)
         if active_workers():

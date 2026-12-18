@@ -36,6 +36,19 @@ After updating this source on the MacBook, copy only the maintained `lib/`,
 `runner-hooks/`, and `agent-loops/a-series-ci/` paths to `/opt/jud-ci/` on A
 Series, set ownership to root and modes to 755, then restart the runners.
 
+## Burst runner (smart-cub-learning only)
+
+`a-series-5` is a repository runner of `smart-cub-learning` (label `a-series-burst`, `TX_RUNNER_SLOT=4`, port offset
+8000, work folder `_work5`, service `actions.runner.Just-Understanding-Data-Ltd-smart-cub-learning.a-series-5`). Only
+that repository's full tier requests it, for lint and then the whiteboard lane, so the four pool runners can run all three
+integration shards beside the unit job (releases about 24 minutes before it, about 17 projected after). Octospark never
+receives a job on it: its slot library admits slots 0 to 3. Added 18 Dec 2026 with one runner rather than two because `/`
+was 91% full (85 GB free, mostly octospark's tagged images) and each smart-cub-learning checkout takes 13 to 22 GB.
+
+Register it with `sudo agent-loops/a-series-ci/provision-burst-runner.sh`, passing a repository registration token on
+stdin (the script shows how to mint one). If it is down, set the `smart-cub-learning` repository variable
+`CI_FULL_TIER_BURST_LABEL=a-series` so those jobs return to the pool, then remove the variable once it is back.
+
 ## Rebuild
 
 On a fresh Ubuntu 26.04 A Series host, install Docker Engine, Buildx,

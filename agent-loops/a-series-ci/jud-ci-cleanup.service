@@ -9,4 +9,4 @@ User=ci-runner
 Group=ci-runner
 SupplementaryGroups=docker
 ExecStart=/usr/bin/python3 /opt/jud-ci/agent-loops/a-series-ci/cleanup.py --apply
-TimeoutStartSec=45min
+TimeoutStartSec=90min

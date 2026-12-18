@@ -19,6 +19,16 @@ COMPILE_CACHE_MAX_AGE = 86400
 VITEST_TEMP = re.compile(r'^[A-Za-z0-9_-]{21}$')
 VITEST_TEMP_MAX_AGE = 6 * 3600
 
+# Tagged images. Every CI build tags its images (octospark-renderer:ci-<sha> and
+# the like) and `docker image prune` only removes dangling ones, so on 18 Dec 2026
+# about 1,000 tagged images held 540 GB and / was 91% full. An image is purged
+# when no container (running or stopped) uses it and it is older than three days;
+# the newest two of each repository stay as warm --cache-from sources. A purged
+# image is pulled or rebuilt again when a job needs it.
+IMAGE_MAX_AGE = 72 * 3600
+IMAGE_KEEP_PER_REPOSITORY = 2
+IDLE_WAIT_SECONDS = 30 * 60
+
 
 def run(*args, apply=False):
     print(('run' if apply else 'dry-run') + ': ' + ' '.join(args), flush=True)
@@ -48,6 +58,65 @@ def orphaned_containers():
         if Path('/proc', pid).exists():
             continue
         yield container_id
+
+
+def image_created(text):
+    """Docker's CreatedAt, for example '2026-12-11 18:40:32 +0000 GMT', as epoch seconds."""
+    stamp = ' '.join(text.split()[:3])
+    return datetime.strptime(stamp, '%Y-%m-%d %H:%M:%S %z').timestamp()
+
+
+def stale_images(images, in_use, now, max_age=IMAGE_MAX_AGE, keep=IMAGE_KEEP_PER_REPOSITORY):
+    """References (repository:tag) to remove: tagged images no container uses,
+    older than max_age, beyond the newest `keep` of their repository. Dangling
+    images (<none>) are left to `docker image prune`."""
+    by_repository = {}
+    for image in images:
+        if image['Repository'] == '<none>' or image['Tag'] == '<none>':
+            continue
+        by_repository.setdefault(image['Repository'], []).append(image)
+    stale = []
+    for repository, items in sorted(by_repository.items()):
+        items.sort(key=lambda item: (image_created(item['CreatedAt']), item['Tag']), reverse=True)
+        for item in items[keep:]:
+            if item['ID'] in in_use or str(item.get('Containers', '0')) not in ('0', 'N/A'):
+                continue
+            if now - image_created(item['CreatedAt']) <= max_age:
+                continue
+            stale.append(f"{repository}:{item['Tag']}")
+    return stale
+
+
+def purge_images(apply=False, now=None):
+    now = time.time() if now is None else now
+    listing = subprocess.run(['docker', 'image', 'ls', '--format', 'json'], check=True, capture_output=True, text=True)
+    images = [json.loads(line) for line in listing.stdout.splitlines() if line.strip()]
+    used = subprocess.run(['docker', 'ps', '-aq', '--no-trunc'], check=True, capture_output=True, text=True).stdout.split()
+    in_use = set()
+    if used:
+        inspect = subprocess.run(['docker', 'inspect', '--format', '{{.Image}}', *used], check=True, capture_output=True, text=True)
+        for image_id in inspect.stdout.split():
+            in_use.add(image_id.removeprefix('sha256:')[:12])
+    stale = stale_images(images, in_use, now)
+    print(('purging' if apply else 'would purge') + f' {len(stale)} of {len(images)} images', flush=True)
+    for start in range(0, len(stale), 50):
+        batch = stale[start:start + 50]
+        print(('run' if apply else 'dry-run') + f': docker image rm ({len(batch)} references)', flush=True)
+        if apply:
+            # Without --force: an image a container started using since the listing stays.
+            subprocess.run(['docker', 'image', 'rm', *batch], check=False, timeout=900)
+    return stale
+
+
+def wait_for_idle(seconds=IDLE_WAIT_SECONDS, poll=60):
+    """Wait up to `seconds` for running jobs to finish, so a nightly tier that
+    overlaps the timer delays the cleanup instead of skipping it."""
+    deadline = time.monotonic() + seconds
+    while active_workers():
+        if time.monotonic() >= deadline:
+            return False
+        time.sleep(poll)
+    return True
 
 
 def prune_tmp(tmp, apply=False, now=None):
@@ -91,11 +160,12 @@ def main():
         prune_tmp(Path('/tmp'), apply=args.apply)
         for container_id in orphaned_containers():
             run('docker', 'rm', '-f', container_id, apply=args.apply)
-        if active_workers():
-            print('Active runner jobs: skip cache and workspace pruning')
+        if not (wait_for_idle() if args.apply else not active_workers()):
+            print('Active runner jobs: skip image, cache and workspace pruning')
             return
         run('docker', 'volume', 'prune', '-f', apply=args.apply)
         run('docker', 'image', 'prune', '-f', apply=args.apply)
+        purge_images(apply=args.apply)
         run('docker', 'builder', 'prune', '-f', '--filter', 'until=168h', apply=args.apply)
         for runner in sorted(Path('/home/ci-runner').glob('actions-runner-[1-4]')):
             work = runner / '_work'
